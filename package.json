@@ -1,0 +1,61 @@
+{
+  "name": "dsh-ziliaoku",
+  "version": "1.0.0",
+  "private": false,
+  "type": "module",
+  "main": "./lib/index.mjs",
+  "description": "DSH 资料库：AI 定稿后按时间/品牌/类型登记产物，侧栏面板出索引与素材预览，只登记路径不动原文件。",
+  "exports": {
+    ".": "./lib/index.mjs",
+    "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "lib",
+    "scripts",
+    "locale",
+    "docs",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    },
+    "compatibility": {
+      "dsh": ">=0.1.5-rc.1 <0.3.0-0"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.1.5-rc.1 <0.3.0-0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Smazinge/dsh-ziliaoku.git"
+  },
+  "homepage": "https://github.com/Smazinge/dsh-ziliaoku#readme",
+  "bugs": {
+    "url": "https://github.com/Smazinge/dsh-ziliaoku/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "library",
+    "asset-index",
+    "资料库",
+    "素材管理",
+    "海报"
+  ],
+  "author": "Smazinge",
+  "publishConfig": {
+    "access": "public"
+  }
+}
