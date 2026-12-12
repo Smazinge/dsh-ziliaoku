@@ -1,0 +1,13 @@
+# dsh-ziliaoku bundle patch
+#
+# 纯新增：只插一行。不关闭、不改名、不重配任何出厂行，
+# 因此可与其它插件的 patch 共存。
+#
+# 注意：这里的 id / name 必须与 package.json 的 name 完全一致。
+# 2026-12-12 包名从 dsh-ziliao 改为 dsh-ziliaoku 时漏改这里，
+# 导致 bundle 被识别成 dsh-ziliaoku、但内部仍去 import 'dsh-ziliao'，
+# 启动报 ERR_MODULE_NOT_FOUND、面板整体 404。
+
+- insert:
+    - id: dsh-ziliaoku
+      name: dsh-ziliaoku
