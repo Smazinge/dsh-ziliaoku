@@ -1,0 +1,11 @@
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
+# 本地备份不进仓库
+bundle.bak-*/
+*.bak-*
+# 测试时产生的临时物
+build/_*.json
+__pycache__/
+*.pyc
