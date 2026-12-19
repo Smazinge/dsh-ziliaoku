@@ -7,7 +7,8 @@
     { generatedAt, algo, items: { path: {isFinal, topic, brand, realTime, ...} } }
 
 判定口径（用户 2026-12-11 拍板）：
-  1. 同一主题、同一品牌下，只留时间最晚的那一张为终稿，其余为过程稿
+  1. 同一来源（所选工作区或本地文件夹）、同一主题、同一品牌下，
+     只留时间最晚的那一张为终稿，其余为过程稿
   2. 时间优先取文件名内嵌的真实出图时间，文件名没有才用 mtime
      （实测 569 张里 453 张被拷贝过，mtime 不可信）
   3. 时间并列时，按版本号 → 目录 → 文件名 依次比较
@@ -212,6 +213,8 @@ def main():
         recs.append({
             "path": p,
             "file": it.get("file", ""),
+            "workspace": it.get("workspace", "") or "",
+            "scope": it.get("sourceFolderId") or it.get("workspace") or "",
             "brand": it.get("brand", "") or "其他",
             "topic": topic_of(it.get("file", "")),
             "version": version_of(it.get("file", "")),
@@ -220,15 +223,16 @@ def main():
             "hash": dhash(p),
         })
 
-    # ---- 分组：同主题 或 画面相同，都算一组 ----
+    # ---- 分组：同来源 + 同主题 或 同画面，都算一组 ----
     #
     # 两条边合并成连通分量，每组只留时间最晚的一张：
-    #   边 A「同品牌 + 同主题」：处理同一主题的版本迭代（画面可能全变）
-    #   边 B「同品牌 + 画面几乎相同」：处理主题键被修饰词拆开、
+    #   边 A「同来源 + 同品牌 + 同主题」：处理同一主题的版本迭代（画面可能全变）
+    #   边 B「同来源 + 同品牌 + 画面几乎相同」：处理主题键被修饰词拆开、
     #        但画面其实一样的副本（如 -新LOGO / -旧LOGO备份 / 无后缀）
     #
     # 只用边 A 会漏掉「画面一样但主题名不同」的重复；
     # 只用边 B 会把同主题改版后的不同画面各算一张终稿。
+    # 来源必须参与分组，否则不同工作区里的同名同主题图会互相顶掉终稿。
     parent = {r["path"]: r["path"] for r in recs}
 
     def find(x):
@@ -242,19 +246,19 @@ def main():
         if ra != rb:
             parent[rb] = ra
 
-    # 边 A：同品牌 + 同主题
+    # 边 A：同来源 + 同品牌 + 同主题
     by_key = {}
     for r in recs:
-        k = (r["brand"], r["topic"])
+        k = (r["scope"], r["brand"], r["topic"])
         if k in by_key:
             union(by_key[k], r["path"])
         else:
             by_key[k] = r["path"]
 
-    # 边 B：同品牌内画面几乎相同（dhash 距离 <= DUP_THRESH）
+    # 边 B：同来源同品牌内画面几乎相同（dhash 距离 <= DUP_THRESH）
     by_brand = {}
     for r in recs:
-        by_brand.setdefault(r["brand"], []).append(r)
+        by_brand.setdefault((r["scope"], r["brand"]), []).append(r)
     dup_pairs = 0
     for brand, lst in by_brand.items():
         n = len(lst)
@@ -301,6 +305,8 @@ def main():
             base = os.path.splitext(r["file"])[0]
             out[r["path"]] = {
                 "brand": r["brand"],
+                "workspace": r["workspace"],
+                "scope": r["scope"],
                 "topic": r["topic"],
                 "groupTopic": tp,
                 "topicSize": len(members),
@@ -316,7 +322,7 @@ def main():
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({
             "generatedAt": datetime.now().isoformat(),
-            "algo": "topic+brand+latest-wins",
+            "algo": "workspace+topic+brand+latest-wins",
             "images": len(out),
             "finals": finals,
             "items": out,

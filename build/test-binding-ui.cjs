@@ -1,0 +1,481 @@
+#!/usr/bin/env node
+'use strict'
+
+// Run from the bundle: node build/test-binding-ui.cjs
+// No React installation, browser, server, real timers or user data are needed.
+// Evaluate the unmodified client module and drive the component registered in main.
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const vm = require('node:vm')
+const clientPath = path.resolve(__dirname, '../lib/client.js')
+const source = fs.readFileSync(clientPath, 'utf8')
+const WORKSPACES = '/api/dsh-ziliaoku/workspaces'
+const FOLDERS = '/api/dsh-ziliaoku/folders'
+const copy = (value) => JSON.parse(JSON.stringify(value))
+const rows = [
+  { id: 'a', name: 'Alpha', path: '/alpha', bound: true, available: true, registered: true, indexed: 4 },
+  { id: 'b', name: 'Beta', path: '/beta', bound: false, available: true, registered: true, indexed: 0 },
+  { id: 'dead', name: 'Dead', path: '/dead', bound: true, available: false, registered: false, indexed: 6, reason: '目录不存在' },
+]
+function listing(revision = 'r1', ids = ['a', 'dead'], configured = true) {
+  return { ok: true, configured, revision, boundCount: ids.length,
+    workspaces: rows.map((row) => ({ ...row, bound: ids.includes(row.id) })) }
+}
+function response(status, body) {
+  return { status, ok: status >= 200 && status < 300, json: async () => copy(body) }
+}
+function deferred() {
+  let resolve
+  const promise = new Promise((done) => { resolve = done })
+  return { promise, resolve }
+}
+function descendants(node, result = []) {
+  if (!node || typeof node !== 'object') return result
+  result.push(node)
+  for (const child of node.children || []) descendants(child, result)
+  return result
+}
+function text(node) {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (typeof node !== 'object') return String(node)
+  return (node.children || []).map(text).join('')
+}
+const sameDeps = (a, b) => Array.isArray(a) && Array.isArray(b)
+  && a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
+
+function harness({ pickerPath = null } = {}) {
+  const hooks = [], requests = [], queue = [], cleanups = [], listeners = new Map(), timers = new Map()
+  let selectedPath = pickerPath
+  let hookIndex = 0, dirty = true, tree, component, effects = [], timerId = 0
+  function slot(kind) {
+    const index = hookIndex++
+    if (!hooks[index]) hooks[index] = { kind }
+    assert.equal(hooks[index].kind, kind, 'hook order must remain stable')
+    return hooks[index]
+  }
+  const React = {
+    Fragment: Symbol('Fragment'),
+    createElement(type, props, ...children) {
+      return { type, props: props || {}, children: children.flat(Infinity)
+        .filter((child) => child !== null && child !== undefined && typeof child !== 'boolean') }
+    },
+    useState(initial) {
+      const state = slot('state')
+      if (!('value' in state)) {
+        state.value = typeof initial === 'function' ? initial() : initial
+        state.set = (update) => {
+          const next = typeof update === 'function' ? update(state.value) : update
+          if (!Object.is(next, state.value)) { state.value = next; dirty = true }
+        }
+      }
+      return [state.value, state.set]
+    },
+    useMemo(fn, deps) {
+      const memo = slot('memo')
+      if (!sameDeps(memo.deps, deps)) { memo.value = fn(); memo.deps = deps }
+      return memo.value
+    },
+    useCallback(fn, deps) {
+      const memo = slot('callback')
+      if (!sameDeps(memo.deps, deps)) { memo.value = fn; memo.deps = deps }
+      return memo.value
+    },
+    useEffect(fn, deps) {
+      const effect = slot('effect')
+      if (!sameDeps(effect.deps, deps)) {
+        effect.deps = deps
+        effects.push(() => {
+          if (effect.cleanup) effect.cleanup()
+          effect.cleanup = fn()
+        })
+      }
+    },
+  }
+  function setTimer(fn) { timers.set(++timerId, fn); return timerId }
+  const window = {
+    confirm: () => false,
+    setTimeout: setTimer, clearTimeout: (id) => timers.delete(id),
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set())
+      listeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn) },
+  }
+  const document = {
+    body: {}, documentElement: { dataset: {} }, querySelector: () => null,
+    head: { appendChild() {} }, createElement: () => ({ dataset: {}, remove() {} }),
+  }
+  const fetch = async (url, options = {}) => {
+    const method = options.method || 'GET'
+    requests.push({ url, method, options })
+    if (url.startsWith('/dsh-ziliaoku/index?') && method === 'GET') {
+      return response(200, { items: [], brands: {}, types: {}, total: 0, count: 0 })
+    }
+    const expected = queue.shift()
+    assert.ok(expected, 'unexpected request: ' + method + ' ' + url)
+    assert.ok(url === WORKSPACES || url === FOLDERS || url === '/api/dsh-ziliaoku/index-clear', 'only fixture API routes are allowed')
+    assert.equal(method, expected.method, 'request order')
+    return expected.result
+  }
+  let definition
+  window.__ModuleLoader__ = { load(value) { definition = value } }
+  const sandbox = vm.createContext({
+    window, document, fetch, URLSearchParams, console,
+    navigator: { clipboard: { writeText: async () => {} } },
+    getComputedStyle: () => ({ color: 'rgb(0,0,0)', backgroundColor: 'rgb(255,255,255)' }),
+    MutationObserver: class { observe() {} disconnect() {} },
+    setInterval: setTimer, clearInterval: (id) => timers.delete(id),
+  })
+  vm.runInContext(source, sandbox, { filename: clientPath })
+  assert.equal(definition.id, 'dsh-ziliaoku')
+  const slots = {
+    inject(_name, fn) {
+      const result = fn()
+      if (result && typeof result[Symbol.iterator] === 'function') [...result]
+    },
+    register(meta, comp) { if (meta.name === 'main' && meta.key === 'ziliao') component = comp; return {} },
+  }
+  definition.factory((name) => {
+    assert.equal(name, 'react', 'client dependencies must be explicit')
+    return React
+  }).apply({
+    effect(fn) { const cleanup = fn(); if (typeof cleanup === 'function') cleanups.push(cleanup) },
+    locale: { register() {}, bind: () => (key) => key }, slots,
+    get(name) {
+      if (name === 'slots') return slots
+      assert.equal(name, 'uiWorkspace')
+      return { pickDirectory: async () => selectedPath }
+    },
+  })
+  assert.equal(typeof component, 'function', 'actual main slot component must be registered')
+
+  function render() {
+    for (let pass = 0; dirty; pass++) {
+      assert.ok(pass < 25, 'render/effect loop did not settle')
+      dirty = false; hookIndex = 0; effects = []
+      tree = component({ t: (key) => key, ctx: { get(name) { assert.equal(name, 'uiWorkspace'); return { pickDirectory: async () => selectedPath } } } })
+      for (const effect of effects) effect()
+    }
+    return tree
+  }
+  const api = {
+    requests,
+    enqueue(method, result) { queue.push({ method, result }) },
+    render,
+    async flush() {
+      // Explicitly drain microtasks and renders, including async fetch/json/load chains.
+      for (let i = 0; i < 12; i++) { await new Promise((done) => setImmediate(done)); render() }
+    },
+    find(predicate, message = 'expected rendered element') {
+      render()
+      const found = descendants(tree).find(predicate)
+      assert.ok(found, message)
+      return found
+    },
+    all(predicate) { render(); return descendants(tree).filter(predicate) },
+    button(label) { return api.find((node) => node.type === 'button' && text(node) === label, 'button: ' + label) },
+    checkbox(name) { return api.find((node) => node.type === 'input' && node.props.type === 'checkbox'
+      && node.props['aria-label'] === '绑定工作区 ' + name, 'checkbox: ' + name) },
+    click(node) {
+      // Native disabled buttons do not dispatch click events.
+      if (node.props.disabled) return false
+      assert.equal(typeof node.props.onClick, 'function')
+      node.props.onClick({ stopPropagation() {} })
+      render()
+      return true
+    },
+    change(node, target) {
+      assert.ok(!node.props.disabled, 'cannot change a disabled input')
+      node.props.onChange({ target }); render()
+    },
+    search(value) { api.change(api.find((node) => node.props['aria-label'] === '搜索工作区'), { value }) },
+    escape() {
+      for (const fn of [...listeners.get('keydown') || []]) fn({ key: 'Escape' })
+      render()
+    },
+    isOpen() { return api.all((node) => node.props.role === 'region' && node.props['aria-label'] === '工作区选择').length === 1 },
+    status() { return text(api.find((node) => node.props.className === 'zl-bind-status' && node.props.role === 'status' && !node.props['aria-label'])) },
+    clearStatus() { return text(api.find((node) => node.props['aria-label'] === '清空索引状态')) },
+    setConfirm(fn) { window.confirm = fn },
+    localStatus() { return text(api.find((node) => node.props.className === 'zl-bind-status zl-local-status' && node.props.role === 'status')) },
+    pageText() { render(); return text(tree) },
+    workspaceRequests() { return requests.filter((request) => request.url === WORKSPACES) },
+    folderRequests() { return requests.filter((request) => request.url === FOLDERS) },
+    setPickerPath(value) { selectedPath = value },
+    async open(result = response(200, listing())) {
+      api.enqueue('GET', result)
+      api.click(api.button('勾选 DSH 工作区'))
+      await api.flush()
+      assert.ok(api.isOpen())
+    },
+    dispose() {
+      assert.equal(queue.length, 0, 'all queued responses must have been consumed')
+      for (const hook of hooks) if (hook.cleanup) hook.cleanup()
+      for (const cleanup of cleanups.reverse()) cleanup()
+      assert.equal(listeners.get('keydown')?.size || 0, 0, 'keydown effect cleanup')
+      assert.equal(timers.size, 0, 'all mocked timers must be cleaned up')
+    },
+  }
+  render()
+  return api
+}
+
+let passed = 0
+async function test(name, run) {
+  const ui = harness()
+  try {
+    await ui.flush()
+    await run(ui)
+    ui.dispose()
+    console.log('PASS ' + name)
+    passed++
+  } catch (error) {
+    error.message = name + ': ' + error.message
+    throw error
+  }
+}
+
+async function main() {
+  await test('reset is filter-only and backup source collapses as one section', async (ui) => {
+    assert.equal(ui.button('重置筛选').props.title, '只清空搜索、品牌、类型和时间筛选，不动索引')
+    assert.ok(ui.button('一键清空索引'))
+    assert.ok(ui.button('收起备份源'))
+    ui.click(ui.button('收起备份源'))
+    assert.match(ui.pageText(), /备份源已收起/)
+    assert.equal(ui.all((node) => node.type === 'button' && text(node) === '勾选 DSH 工作区').length, 0)
+    assert.equal(ui.all((node) => node.type === 'button' && text(node) === '浏览本地文件夹').length, 0)
+    assert.ok(ui.button('一键清空索引'), 'clear stays visible while collapsed')
+    ui.click(ui.button('展开备份源'))
+    assert.ok(ui.button('勾选 DSH 工作区'))
+    assert.ok(ui.button('浏览本地文件夹'))
+  })
+  await test('clear index cancellation sends no mutation', async (ui) => {
+    ui.enqueue('GET', response(200, { ok: true, count: 435, revision: 'clear-r1' }))
+    let confirmation = ''
+    ui.setConfirm((message) => { confirmation = message; return false })
+    ui.click(ui.button('一键清空索引'))
+    await ui.flush()
+    assert.match(confirmation, /全部 435 条索引/)
+    assert.match(confirmation, /不删除原图、不改来源设置/)
+    assert.equal(ui.requests.filter((r) => r.method === 'POST').length, 0)
+    assert.match(ui.clearStatus(), /已取消/)
+  })
+  await test('confirmed clear posts revision once and independently verifies zero', async (ui) => {
+    ui.setConfirm(() => true)
+    ui.enqueue('GET', response(200, { ok: true, count: 7, revision: 'clear-r1' }))
+    const pending = deferred()
+    ui.enqueue('POST', pending.promise)
+    ui.enqueue('GET', response(200, { ok: true, count: 0, revision: 'clear-r2' }))
+    ui.click(ui.button('一键清空索引'))
+    await ui.flush()
+    assert.equal(ui.button('清空中…').props.disabled, true)
+    assert.equal(ui.click(ui.button('清空中…')), false)
+    pending.resolve(response(200, { ok: true, removed: 7, backupPath: 'fixture-backup.json' }))
+    await ui.flush()
+    const requests = ui.requests.filter((r) => r.url === '/api/dsh-ziliaoku/index-clear')
+    assert.deepEqual(requests.map((r) => r.method), ['GET', 'POST', 'GET'])
+    assert.deepEqual(JSON.parse(requests[1].options.body), { confirmed: true, revision: 'clear-r1' })
+    assert.match(ui.clearStatus(), /已清空 7 条索引/)
+    assert.match(ui.clearStatus(), /fixture-backup.json/)
+  })
+  await test('clear conflict reports failure without retrying', async (ui) => {
+    ui.setConfirm(() => true)
+    ui.enqueue('GET', response(200, { ok: true, count: 3, revision: 'old' }))
+    ui.enqueue('POST', response(409, { ok: false, error: '索引已变化' }))
+    ui.click(ui.button('一键清空索引'))
+    await ui.flush()
+    assert.match(ui.clearStatus(), /索引已变化/)
+    assert.equal(ui.requests.filter((r) => r.method === 'POST').length, 1)
+  })
+  await test('local folder picker cancel is a no-op; selection posts only the chosen absolute path', async (ui) => {
+    await ui.open()
+    assert.equal(ui.button('浏览本地文件夹').props.disabled, false)
+    assert.equal(ui.all((node) => node.props.className === 'zl-bind-row' && text(node).includes('本地文件夹')).length, 1)
+    const before = ui.requests.length
+    ui.click(ui.button('浏览本地文件夹'))
+    await ui.flush()
+    assert.equal(ui.localStatus(), '已取消，没有更改本地文件夹来源。')
+    assert.equal(ui.requests.length, before, 'cancel does not POST')
+  })
+
+  await test('local folder selection is separate from DSH workspace selection', async (ui) => {
+    await ui.open()
+    const selectedPath = 'C:/fixture/local-art'
+    ui.setPickerPath(selectedPath)
+    const beforeWorkspacePosts = ui.workspaceRequests().filter((request) => request.method === 'POST').length
+    ui.enqueue('GET', response(200, listing('r1')))
+    ui.enqueue('POST', response(200, { ok: true, removed: 0, backupPath: 'fixture-backup' }))
+    ui.enqueue('GET', response(200, { ...listing('r2'), folders: [{ id: 'local-a', name: 'local-art', path: selectedPath, available: true, indexed: 0 }] }))
+    ui.click(ui.button('浏览本地文件夹'))
+    await ui.flush()
+    assert.equal(ui.folderRequests().length, 1, JSON.stringify({ requests: ui.requests.map((r) => [r.method,r.url]), status: ui.status(), page: ui.pageText().slice(-500) }))
+    assert.deepEqual(JSON.parse(ui.folderRequests()[0].options.body), { folders: [{ path: selectedPath }], revision: 'r1' })
+    assert.equal(ui.workspaceRequests().filter((request) => request.method === 'POST').length, beforeWorkspacePosts)
+    assert.match(ui.pageText(), /local-art/)
+    assert.match(ui.localStatus(), /已添加本地文件夹/)
+  })
+
+  await test('main panel binding entry, loading state and native checkboxes', async (ui) => {
+    assert.ok(!ui.isOpen())
+    const pending = deferred()
+    ui.enqueue('GET', pending.promise)
+    ui.click(ui.button('勾选 DSH 工作区'))
+    assert.ok(ui.isOpen())
+    assert.equal(ui.all((node) => node.props.role === 'dialog' || node.props['aria-modal'] === true).length, 0, 'workspace picker is inline, not a modal')
+    assert.match(ui.pageText(), /扫描补录仅读取这些工作区的成品目录/)
+    assert.equal(ui.status(), '加载工作区…')
+    assert.equal(ui.button('加载中…').props.disabled, true)
+    assert.equal(ui.click(ui.button('加载中…')), false)
+    pending.resolve(response(200, listing()))
+    await ui.flush()
+    assert.match(ui.status(), /已加载当前绑定/)
+    assert.equal(ui.all((node) => node.props.type === 'checkbox').length, 3)
+    assert.equal(ui.checkbox('Alpha').props.checked, true)
+    assert.equal(ui.checkbox('Beta').props.checked, false)
+    assert.equal(ui.checkbox('Dead').props.checked, true)
+    assert.equal(ui.checkbox('Dead').props.disabled, true)
+    assert.match(ui.pageText(), /目录不存在/)
+  })
+
+  await test('checkbox changes, search retains hidden selections, exact removal count', async (ui) => {
+    await ui.open()
+    ui.change(ui.checkbox('Beta'), { checked: true })
+    assert.equal(ui.checkbox('Beta').props.checked, true)
+    ui.search('ALPHA')
+    assert.equal(ui.all((node) => node.props.type === 'checkbox').length, 1)
+    ui.change(ui.checkbox('Alpha'), { checked: false })
+    assert.match(ui.pageText(), /预计将从索引移除 4 条/)
+    ui.search('')
+    assert.equal(ui.checkbox('Beta').props.checked, true, 'hidden newly selected Beta survives search')
+    assert.equal(ui.checkbox('Dead').props.checked, true, 'hidden unavailable selection survives search')
+    assert.equal(ui.checkbox('Alpha').props.checked, false)
+    ui.click(ui.button('清空'))
+    assert.match(ui.pageText(), /预计将从索引移除 10 条/)
+    assert.equal(ui.checkbox('Dead').props.checked, false, 'clear also unbinds unavailable rows')
+    ui.click(ui.button('全选可用'))
+    assert.equal(ui.checkbox('Alpha').props.checked, true)
+    assert.equal(ui.checkbox('Beta').props.checked, true)
+    assert.equal(ui.checkbox('Dead').props.checked, false)
+    assert.match(ui.pageText(), /预计将从索引移除 6 条/)
+  })
+
+  await test('POST carries revision/IDs; success independently GETs authoritative state then index', async (ui) => {
+    await ui.open()
+    ui.click(ui.button('清空'))
+    ui.change(ui.checkbox('Beta'), { checked: true })
+    const start = ui.requests.length
+    ui.enqueue('POST', response(200, { ok: true, removed: 10, backupPath: 'backup.json', boundCount: 999, revision: 'post-only' }))
+    ui.enqueue('GET', response(200, listing('r2', ['b'])))
+    ui.click(ui.button('保存'))
+    await ui.flush()
+    const sent = ui.requests.slice(start)
+    assert.equal(sent.length, 3)
+    assert.deepEqual(sent.map((request) => [request.method, request.url.split('?')[0]]), [
+      ['POST', WORKSPACES], ['GET', WORKSPACES], ['GET', '/dsh-ziliaoku/index'],
+    ])
+    assert.equal(sent[0].options.headers['content-type'], 'application/json')
+    assert.deepEqual(JSON.parse(sent[0].options.body), { workspaceIds: ['b'], revision: 'r1' })
+    assert.equal(sent[1].options.cache, 'no-store')
+    assert.equal(ui.status(), '已保存绑定 1 工作区，移除 10 条索引；备份：backup.json')
+    assert.equal(ui.checkbox('Beta').props.checked, true)
+    assert.equal(ui.checkbox('Alpha').props.checked, false)
+    assert.match(ui.pageText(), /预计将从索引移除 0 条/)
+  })
+
+  await test('409 submits once, reloads once and uses refreshed revision only on manual retry', async (ui) => {
+    await ui.open()
+    ui.click(ui.button('清空'))
+    const start = ui.requests.length
+    ui.enqueue('POST', response(409, { ok: false, error: 'revision changed' }))
+    ui.enqueue('GET', response(200, listing('r3', ['a'])))
+    ui.click(ui.button('保存'))
+    await ui.flush()
+    assert.deepEqual(ui.requests.slice(start).map((request) => request.method), ['POST', 'GET'])
+    assert.match(ui.status(), /版本已变化，列表已重新加载/)
+    assert.equal(ui.checkbox('Alpha').props.checked, true)
+    assert.equal(ui.checkbox('Dead').props.checked, false)
+    await ui.flush()
+    assert.equal(ui.requests.length, start + 2, 'no delayed automatic retry')
+    ui.enqueue('POST', response(500, { ok: false, error: 'manual retry stopped' }))
+    ui.click(ui.button('保存'))
+    await ui.flush()
+    assert.deepEqual(JSON.parse(ui.workspaceRequests().at(-1).options.body), { workspaceIds: ['a'], revision: 'r3' })
+  })
+
+  await test('HTTP save failures show backend error and HTTP status at the controls', async (ui) => {
+    await ui.open()
+    for (const [body, expected] of [[{ ok: false, error: 'write failed' }, 'write failed'], [{}, 'HTTP 503']]) {
+      const start = ui.workspaceRequests().length
+      ui.enqueue('POST', response(503, body))
+      ui.click(ui.button('保存'))
+      await ui.flush()
+      assert.equal(ui.status(), '保存失败：' + expected)
+      assert.equal(ui.workspaceRequests().length, start + 1, 'failure does not read back or retry')
+      assert.equal(ui.button('保存').props.disabled, false)
+    }
+  })
+
+  await test('saving disables Cancel/save/checkboxes and Escape/backdrop cannot close', async (ui) => {
+    await ui.open()
+    const pending = deferred(), start = ui.workspaceRequests().length
+    ui.enqueue('POST', pending.promise)
+    ui.enqueue('GET', response(200, listing('r2')))
+    ui.click(ui.button('保存'))
+    assert.equal(ui.status(), '保存中…')
+    assert.equal(ui.button('取消').props.disabled, true)
+    assert.equal(ui.button('保存中…').props.disabled, true)
+    assert.ok(ui.all((node) => node.props.type === 'checkbox').every((node) => node.props.disabled))
+    assert.equal(ui.click(ui.button('取消')), false)
+    assert.equal(ui.click(ui.button('保存中…')), false)
+    ui.escape()
+    assert.ok(ui.isOpen(), 'Escape is blocked while saving')
+    assert.equal(ui.all((node) => node.props.className === 'zl-bind-panel').length, 0, 'inline picker has no modal backdrop')
+    assert.ok(ui.isOpen(), 'picker remains inline while saving')
+    assert.equal(ui.workspaceRequests().length, start + 1, 'exactly one pending POST')
+    pending.resolve(response(200, { ok: true, removed: 0 }))
+    await ui.flush()
+    assert.ok(ui.isOpen())
+    assert.equal(ui.button('取消').props.disabled, false)
+    ui.escape()
+    assert.ok(!ui.isOpen(), 'Escape closes again after save settles')
+  })
+
+  await test('reopen clears stale rows; HTTP GET failure disables save', async (ui) => {
+    await ui.open()
+    ui.click(ui.button('取消'))
+    const pending = deferred()
+    ui.enqueue('GET', pending.promise)
+    ui.click(ui.button('勾选 DSH 工作区'))
+    assert.equal(ui.all((node) => node.props.type === 'checkbox').length, 0)
+    assert.equal(ui.button('加载中…').props.disabled, true)
+    pending.resolve(response(503, {}))
+    await ui.flush()
+    assert.equal(ui.status(), '读取工作区失败：HTTP 503')
+    assert.equal(ui.button('保存').props.disabled, true)
+    assert.equal(ui.click(ui.button('保存')), false)
+    ui.click(ui.button('取消'))
+    assert.ok(!ui.isOpen())
+    assert.equal(ui.workspaceRequests().filter((request) => request.method === 'POST').length, 0)
+  })
+
+  await test('unconfigured bound defaults survive; cancel/Escape never POST', async (ui) => {
+    await ui.open(response(200, listing('initial', ['a', 'dead'], false)))
+    assert.match(ui.status(), /尚未设置绑定，保存后仅扫描和收录勾选的工作区/)
+    assert.equal(ui.checkbox('Alpha').props.checked, true)
+    assert.equal(ui.checkbox('Dead').props.checked, true)
+    ui.change(ui.checkbox('Alpha'), { checked: false })
+    ui.click(ui.button('取消'))
+    assert.ok(!ui.isOpen())
+    await ui.open()
+    assert.equal(ui.checkbox('Alpha').props.checked, true, 'unsaved change discarded on reopening')
+    ui.escape()
+    assert.ok(!ui.isOpen())
+    assert.equal(ui.workspaceRequests().filter((request) => request.method === 'POST').length, 0)
+  })
+
+  console.log(`binding UI isolated tests: ${passed}/${passed} passed`)
+  console.log('Isolation: actual lib/client.js; VM React/hooks/DOM/fetch stubs; no host requests or user-data writes')
+}
+
+main().catch((error) => { console.error(error); process.exitCode = 1 })
