@@ -1,3 +1,9 @@
+# 资料库插件 1.0.5（2026-12-19）
+
+## 修复
+- 去掉写死到作者本机盘符的路径：工作区根改为从 DSH 工作区注册表动态推导（env `DSH_ZILIAOKU_SPACE` 可覆盖），Python 候选与额外原图白名单也改为 env 可配（`DSH_ZILIAOKU_PYTHON` / `DSH_ZILIAOKU_ALLOWED_ROOTS`），不再依赖 C:/Users/43790 或 H: 盘。
+- 别的用户装到任意盘/任意 home 后，扫描、回收站还原、终稿 Python 定位可正常跟随工作区；作者本机行为不变。
+
 # 资料库插件 1.0.4（2026-12-19）
 
 System.Object[]
