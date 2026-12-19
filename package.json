@@ -1,6 +1,6 @@
 {
   "name": "dsh-ziliaoku",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": false,
   "type": "module",
   "main": "./lib/index.mjs",
