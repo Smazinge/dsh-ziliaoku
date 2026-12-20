@@ -1,5 +1,9 @@
 {
   "panel": {
     "title": "Library"
+  },
+  "tab": {
+    "library": "Library",
+    "settings": "Settings"
   }
 }

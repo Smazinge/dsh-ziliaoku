@@ -1,13 +1,42 @@
 # 资料库（dsh-ziliaoku）
 
-AI 定稿后把产物登记进本机索引，侧栏面板按**时间 / 品牌 / 类型**检索，卡片直接出缩略图预览。
+AI 定稿后把产物登记进本机索引，侧栏面板按**时间 / 品牌 / 类型**检索，卡片直接出缩略图预览；
+再把每次返工的**现象与真实原因**记进你的 Obsidian 仓库，攒够了升级成正式规则，下次制作前自动交给 AI。
 
 > **核心约束：只登记路径，不移动、不复制、不删除任何原文件。**
 > 资料库是一层索引，原产物永远留在它原来的工作区。
 >
-> **只收图片：jpeg / jpg / png / gif。**
-> psd、ai 等工程文件体积大又不能预览，md/txt 不是产物，一律不入库。
+> **图片：jpeg / jpg / png / gif；文档：md / txt / docx / xlsx / pptx。**
+> psd、ai 等工程文件体积大又不能预览，一律不入库。
 > 即使误登记了，查询也会挡掉，面板上永远看不到。
+
+---
+
+## 返工记录与规则（Obsidian）
+
+资料库的**知识面**写在你自己的 Obsidian 仓库里，仓库绝对路径在面板里配置（**留空则不写入**）。
+所有路径相对该仓库，越出仓库的相对路径会被拒绝。
+
+| 内容 | 仓库内位置 |
+|---|---|
+| 返工卡片（现象 + 真实原因） | `02_高价值/返工卡片/<工作区>/` |
+| 候选规则清单 | `02_高价值/<工作区>/候选规则清单.md` |
+| 正式规则（人工确认后） | `03_模板库/<工作区>/规则.md`、`03_模板库/全局.md` |
+| 产出账本（人可读副本） | `04_产出索引/<工作区>/账本.md` |
+
+`<工作区>` **自动识别**：从宿主工作区注册表推导，会话落在工作区子目录时也归到工作区本身。
+新建工作区会在仓库里自动建好对应目录（`ziliao_prepare_workspaces` 可手动补建）。
+
+四个工具：
+
+| 工具 | 作用 |
+|---|---|
+| `ziliao_rework_card` | 写一张返工卡。**现象与原因必须由用户给出**，插件不猜；可填关联成品路径，填了就在资料库那张成片卡片上看到这次返工。 |
+| `ziliao_summarize_rework` | 按真实原因分组，同类达到阈值列为候选规则，写入候选规则清单。 |
+| `ziliao_promote_rule` | 把**已确认**的规则升级为正式规则；之后每次制作前自动注入给 AI。 |
+| `ziliao_prepare_workspaces` | 为所有已注册工作区建好目录，并回报建了哪些、哪些失败。 |
+
+**正式规则只进不出**：候选不等于规则，必须人工确认才升级。
 
 ---
 
@@ -48,6 +77,27 @@ ziliao_archive({ path: "H:/DSH/space/住德加盟海报/成品海报/xxx.png",
 工具 `ziliao_scan`，或面板右上角「扫描补录」按钮。
 递归扫各工作区的 `成品` / `01_成品` / `成品海报` / `成品图` / `定稿`，
 把没登记过的产物批量补进索引；已登记的跳过，可反复点。
+
+---
+
+## 文档类文件（md / txt / word / excel / ppt）
+
+除了图片，资料库也能收文档，并把**正文读出来**：
+
+| 类型 | 扩展名 | 正文来源 |
+|---|---|---|
+| Markdown | `.md` | UTF-8 直读 |
+| 纯文本 | `.txt` | UTF-8 直读 |
+| Word | `.docx` | `word/document.xml`，按段落分行 |
+| Excel | `.xlsx` | 共享字符串 + 各工作表，单元格用 Tab 分隔 |
+| PowerPoint | `.pptx` | 各页幻灯片文字，页与页之间空一行 |
+
+- **只读**：正文不进索引，面板上点开文档时现读现显示；AI 侧用 `ziliao_read` 工具读。
+- **收录口径与图片不同**：文档没有品牌概念，按工作区与类型收录，不受三大品牌白名单限制；
+  早报工作区、签约海报这类**整类排除**的口径对文档同样生效。
+- **扫描位置**：工作区成品目录、本地文件夹来源照常扫描；另外工作区**根层**的散落文稿
+  （如 `采访脚本.md`）也收（只看根层文件，不递归，不会把源码树拉进来）。
+- **旧格式不支持**：`.doc` / `.xls` / `.ppt` 是二进制老格式，抽不出正文，一律不收。
 
 ---
 
@@ -233,6 +283,10 @@ mtime 全被压在 08:59~09:02 同一分钟内 —— 那是批量拷贝的时�
 
 侧栏图标「资料库」→ 主区：
 
+- **两个标签页**：
+  - **资料库**（默认）：检索、筛选、产物卡片与详情抽屉
+  - **设置**：资料来源（工作区绑定 / 本地文件夹 / 一键清空索引）、Obsidian 仓库、
+    候选规则与正式规则、维护（清缩略图缓存）
 - **顶部**：搜索框、时间范围（近 7/30/90 天/全部）、「扫描补录」、「重置」
 - **品牌行**：带数量，可点选筛选
 - **类型行**：带数量，可点选筛选
@@ -242,8 +296,11 @@ mtime 全被压在 08:59~09:02 同一分钟内 —— 那是批量拷贝的时�
 - **待确认品牌**：品牌证据弱的图，右上角按钮显示待确认数量，
   点开只列这些图；抽屉里有醒目的橙色确认条，点品牌即可钉死，之后不再被自动判定改动
 - **卡片角标**：品牌待确认的卡片右上角标橙色「待确认」
+- **文档卡片**：显示文件类型（MD / TXT / DOCX…）与产物类型角标；点开抽屉直接给正文预览（只读）
 
 「从索引移除」只摘记录，**磁盘文件不动**。
+
+切到「设置」页时，资料库页的抽屉会收起，避免浮层压住设置内容。
 
 ---
 
@@ -251,10 +308,15 @@ mtime 全被压在 08:59~09:02 同一分钟内 —— 那是批量拷贝的时�
 
 | 内容 | 位置 |
 |---|---|
-| 索引 | `H:\DSH\space\资料库\index.json` |
+| 索引 | `~/.dsh/ziliaoku/index.json`（可用 env `DSH_ZILIAOKU_HOME` 覆盖） |
+| 知识库配置 | `~/.dsh/ziliaoku/knowledge.json` |
+| 缩略图 | `~/.dsh/ziliaoku/thumbs/` |
+| 过程稿回收站 | `~/.dsh/ziliaoku/_回收站/<时间戳>/` |
+| 返工与规则 | 你配置的 Obsidian 仓库（面板里设置） |
 | 原产物 | 各工作区原目录（本插件从不改动） |
 
 索引只存本机，不跨设备同步。删掉 `index.json` 后重新扫描即可重建。
+数据目录不写死盘符：可用 env 覆盖，没设时用当前用户 home 下的 `.dsh/ziliaoku`。
 
 ---
 
@@ -267,6 +329,7 @@ mtime 全被压在 08:59~09:02 同一分钟内 —— 那是批量拷贝的时�
 | POST | `/dsh-ziliaoku/scan` | 扫描补录 `{workspaces?}` |
 | POST | `/dsh-ziliaoku/remove` | 摘索引 `{ids: []}` |
 | GET | `/dsh-ziliaoku/file?path=` | 原图直出（限 `H:/DSH/space`、`H:/资料库`、`H:/模板`） |
+| GET | `/dsh-ziliaoku/text?path=&maxChars=` | 读文档正文（md / txt / docx / xlsx / pptx），返回 `{ok, kind, text, truncated}` |
 | GET | `/dsh-ziliaoku/thumb?path=&size=` | 缩略图（长边 120~720，缓存键含尺寸） |
 | POST | `/dsh-ziliaoku/visual` | 只跑画面终稿判定 |
 | POST | `/dsh-ziliaoku/purge` | 过程稿移到回收站 `{ids: []}` |
@@ -276,6 +339,8 @@ mtime 全被压在 08:59~09:02 同一分钟内 —— 那是批量拷贝的时�
 | POST | `/dsh-ziliaoku/reveal` | 在资源管理器定位 `{path}` |
 | GET | `/dsh-ziliaoku/review` | 列待确认品牌的记录 |
 | POST | `/dsh-ziliaoku/confirm` | 确认品牌 `{items:[{id,brand}]}` 或 `{id,brand}` |
+| GET | `/dsh-ziliaoku/knowledge?path=` | 知识库只读面：配置、正式规则、某张成品的返工记录 |
+| POST | `/api/dsh-ziliaoku/knowledge` | 已认证写面：`action` = `config` / `rework` / `promote` / `summarize` / `prepare` |
 
 ---
 
@@ -286,19 +351,39 @@ cd H:/DSH/space/资料库插件/bundle
 ELECTRON_RUN_AS_NODE=1 "H:/DSH/程序/DeepSeek Harness.exe" build/selftest.mjs
 ```
 
-**`build/selftest.mjs`** — 58 项断言：空库、扫描、幂等、品牌/类型/日期识别、筛选、排序、
+**`build/selftest.mjs`** — 23 项断言：空库、扫描、幂等、品牌/类型/日期识别、筛选、排序、
 登记、搜索、时间范围、移除不动文件、白名单、早报排除。
 
-**`build/test-brandreview.mjs`** — 25 项断言，专测待确认品牌（B 方案）：
+**`build/test-brandreview.mjs`** — 32 项断言，专测待确认品牌（B 方案）：
 证据分级、弱证据入队、review 过滤、确认后钉死不被重算覆盖、非法品牌拒绝。
 
-**`build/test-fixes.mjs`** — 33 项断言，专测 2026-12-11 这批修复：
+**`build/test-fixes.mjs`** — 34 项断言，专测 2026-12-11 这批修复：
 缩略图尺寸分离、画面判定不推翻 AI 登记、逐帧/预览目录挡截、尺寸后缀归组、
 回收站还原、无主缩略图 GC、搜索覆盖品牌类型、登记层白名单。
 
-两套都会先备份真实索引，跑完恢复：
+**`build/test-knowledge.mjs`** — 20 项断言，专测返工记录与规则库：
+未配置仓库时拒写、目录布局、工作区归属、子目录归工作区、候选阈值、
+规则升级幂等、按成品路径查返工、账本导出、路径越界拒绝。
+
+**`build/test-doc-text.mjs`** — 12 项断言，专测正文抽取：
+md / txt 直读、docx 按段落分行、xlsx 单元格与共享字符串、pptx 分页、
+超限截断、坏压缩包与不支持类型的报错。
+
+**`build/test-docs-index.mjs`** — 8 项断言，专测文档入库：
+md / txt 进索引、工作区根层文稿也收、工程文件仍然不收、
+图片品牌口径不变、查询计数、AI 登记文档不再被品牌白名单挡下。
+
+**`build/test-binding-ui.cjs`** — 18 项断言，面板隔离测试（VM 里跑真实 client.js）：
+工作区绑定流程、资料库/设置标签页归类、文档卡角标与正文预览。
+
+以上七套都在隔离的临时目录 / VM 里跑，不读写真实索引与真实文件：
 ```bash
 cd H:/DSH/space/资料库插件/bundle
-ELECTRON_RUN_AS_NODE=1 "H:/DSH/程序/DeepSeek Harness.exe" build/selftest.mjs
-ELECTRON_RUN_AS_NODE=1 "H:/DSH/程序/DeepSeek Harness.exe" build/test-fixes.mjs
+node build/selftest.mjs
+node build/test-fixes.mjs
+node build/test-knowledge.mjs
+node build/test-brandreview.mjs
+node build/test-doc-text.mjs
+node build/test-docs-index.mjs
+node build/test-binding-ui.cjs
 ```

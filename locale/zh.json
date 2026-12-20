@@ -1,5 +1,9 @@
 {
   "panel": {
     "title": "资料库"
+  },
+  "tab": {
+    "library": "资料库",
+    "settings": "设置"
   }
 }

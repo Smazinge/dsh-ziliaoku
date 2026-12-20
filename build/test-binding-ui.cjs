@@ -4,6 +4,7 @@
 // Run from the bundle: node build/test-binding-ui.cjs
 // No React installation, browser, server, real timers or user data are needed.
 // Evaluate the unmodified client module and drive the component registered in main.
+// Covers the workspace-binding panel UI and the 资料库/设置 tab split.
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -44,10 +45,13 @@ function text(node) {
 const sameDeps = (a, b) => Array.isArray(a) && Array.isArray(b)
   && a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
 
-function harness({ pickerPath = null } = {}) {
+function harness({ pickerPath = null, indexItems: initialItems = [], docResponse: initialDoc = null } = {}) {
   const hooks = [], requests = [], queue = [], cleanups = [], listeners = new Map(), timers = new Map()
   let selectedPath = pickerPath
   let hookIndex = 0, dirty = true, tree, component, effects = [], timerId = 0
+  // 夹具：索引条目与文档正文（面板按需读一次）
+  let indexItems = initialItems
+  let docResponse = initialDoc || { ok: true, kind: 'markdown', text: '', truncated: false }
   function slot(kind) {
     const index = hookIndex++
     if (!hooks[index]) hooks[index] = { kind }
@@ -110,7 +114,13 @@ function harness({ pickerPath = null } = {}) {
     const method = options.method || 'GET'
     requests.push({ url, method, options })
     if (url.startsWith('/dsh-ziliaoku/index?') && method === 'GET') {
-      return response(200, { items: [], brands: {}, types: {}, total: 0, count: 0 })
+      return response(200, {
+        items: indexItems, brands: {}, types: {},
+        total: indexItems.length, count: indexItems.length,
+      })
+    }
+    if (url.startsWith('/dsh-ziliaoku/text?') && method === 'GET') {
+      return response(200, docResponse)
     }
     const expected = queue.shift()
     assert.ok(expected, 'unexpected request: ' + method + ' ' + url)
@@ -175,6 +185,12 @@ function harness({ pickerPath = null } = {}) {
     },
     all(predicate) { render(); return descendants(tree).filter(predicate) },
     button(label) { return api.find((node) => node.type === 'button' && text(node) === label, 'button: ' + label) },
+    tab(name) {
+      const key = name === 'library' ? 'tab.library' : 'tab.settings'
+      api.click(api.find((node) => node.type === 'button' && node.props.role === 'tab'
+        && text(node).indexOf(key) === 0, 'tab: ' + name))
+      return api
+    },
     checkbox(name) { return api.find((node) => node.type === 'input' && node.props.type === 'checkbox'
       && node.props['aria-label'] === '绑定工作区 ' + name, 'checkbox: ' + name) },
     click(node) {
@@ -203,7 +219,10 @@ function harness({ pickerPath = null } = {}) {
     workspaceRequests() { return requests.filter((request) => request.url === WORKSPACES) },
     folderRequests() { return requests.filter((request) => request.url === FOLDERS) },
     setPickerPath(value) { selectedPath = value },
+    setIndexItems(value) { indexItems = Array.isArray(value) ? value : [] },
+    setDocResponse(value) { docResponse = value },
     async open(result = response(200, listing())) {
+      api.tab('settings')
       api.enqueue('GET', result)
       api.click(api.button('勾选 DSH 工作区'))
       await api.flush()
@@ -222,8 +241,8 @@ function harness({ pickerPath = null } = {}) {
 }
 
 let passed = 0
-async function test(name, run) {
-  const ui = harness()
+async function test(name, run, options = {}) {
+  const ui = harness(options)
   try {
     await ui.flush()
     await run(ui)
@@ -239,18 +258,20 @@ async function test(name, run) {
 async function main() {
   await test('reset is filter-only and backup source collapses as one section', async (ui) => {
     assert.equal(ui.button('重置筛选').props.title, '只清空搜索、品牌、类型和时间筛选，不动索引')
+    ui.tab('settings')
     assert.ok(ui.button('一键清空索引'))
-    assert.ok(ui.button('收起备份源'))
-    ui.click(ui.button('收起备份源'))
-    assert.match(ui.pageText(), /备份源已收起/)
+    assert.ok(ui.button('收起资料来源'))
+    ui.click(ui.button('收起资料来源'))
+    assert.match(ui.pageText(), /资料来源已收起/)
     assert.equal(ui.all((node) => node.type === 'button' && text(node) === '勾选 DSH 工作区').length, 0)
     assert.equal(ui.all((node) => node.type === 'button' && text(node) === '浏览本地文件夹').length, 0)
     assert.ok(ui.button('一键清空索引'), 'clear stays visible while collapsed')
-    ui.click(ui.button('展开备份源'))
+    ui.click(ui.button('展开资料来源'))
     assert.ok(ui.button('勾选 DSH 工作区'))
     assert.ok(ui.button('浏览本地文件夹'))
   })
   await test('clear index cancellation sends no mutation', async (ui) => {
+    ui.tab('settings')
     ui.enqueue('GET', response(200, { ok: true, count: 435, revision: 'clear-r1' }))
     let confirmation = ''
     ui.setConfirm((message) => { confirmation = message; return false })
@@ -262,6 +283,7 @@ async function main() {
     assert.match(ui.clearStatus(), /已取消/)
   })
   await test('confirmed clear posts revision once and independently verifies zero', async (ui) => {
+    ui.tab('settings')
     ui.setConfirm(() => true)
     ui.enqueue('GET', response(200, { ok: true, count: 7, revision: 'clear-r1' }))
     const pending = deferred()
@@ -280,6 +302,7 @@ async function main() {
     assert.match(ui.clearStatus(), /fixture-backup.json/)
   })
   await test('clear conflict reports failure without retrying', async (ui) => {
+    ui.tab('settings')
     ui.setConfirm(() => true)
     ui.enqueue('GET', response(200, { ok: true, count: 3, revision: 'old' }))
     ui.enqueue('POST', response(409, { ok: false, error: '索引已变化' }))
@@ -319,6 +342,7 @@ async function main() {
   await test('main panel binding entry, loading state and native checkboxes', async (ui) => {
     assert.ok(!ui.isOpen())
     const pending = deferred()
+    ui.tab('settings')
     ui.enqueue('GET', pending.promise)
     ui.click(ui.button('勾选 DSH 工作区'))
     assert.ok(ui.isOpen())
@@ -472,6 +496,81 @@ async function main() {
     ui.escape()
     assert.ok(!ui.isOpen())
     assert.equal(ui.workspaceRequests().filter((request) => request.method === 'POST').length, 0)
+  })
+
+  await test('library tab keeps search and grid; settings tab holds every configurable block', async (ui) => {
+    // 默认落在资料库页
+    assert.ok(ui.button('重置筛选'))
+    assert.ok(ui.button('扫描补录'))
+    assert.equal(ui.all((node) => node.props.placeholder && node.props.placeholder.includes('搜标题')).length, 1)
+    assert.equal(ui.all((node) => node.props['aria-label'] === '工作区与扫描').length, 0, '资料来源不在资料库页')
+    assert.equal(ui.all((node) => node.props['aria-label'] === 'Obsidian 仓库设置').length, 0, 'Obsidian 仓库不在资料库页')
+    assert.equal(ui.all((node) => node.props['aria-label'] === '候选规则与正式规则').length, 0, '规则不在资料库页')
+    assert.equal(ui.all((node) => node.props['aria-label'] === '维护').length, 0, '维护不在资料库页')
+    assert.equal(ui.all((node) => node.type === 'button' && text(node) === '清缩略图缓存').length, 0, '缩略图清理已移出资料库页头部')
+
+    ui.tab('settings')
+    assert.equal(ui.all((node) => node.props['aria-label'] === '工作区与扫描').length, 1, '资料来源归入设置页')
+    assert.equal(ui.all((node) => node.props['aria-label'] === 'Obsidian 仓库设置').length, 1, 'Obsidian 仓库归入设置页')
+    assert.equal(ui.all((node) => node.props['aria-label'] === '候选规则与正式规则').length, 1, '规则归入设置页')
+    assert.equal(ui.all((node) => node.props['aria-label'] === '维护').length, 1, '维护归入设置页')
+    assert.ok(ui.button('清缩略图缓存'), '缩略图清理在设置页的维护里')
+    assert.equal(ui.all((node) => node.props.placeholder && node.props.placeholder.includes('搜标题')).length, 0, '搜索框不在设置页')
+    assert.equal(ui.all((node) => node.type === 'button' && text(node) === '重置筛选').length, 0, '资料库操作不在设置页')
+    assert.ok(ui.button('扫描补录'), '扫描补录两页都在')
+  })
+
+  await test('tab bar is exposed as tabs with aria-selected', async (ui) => {
+    const tabs = ui.all((node) => node.props.role === 'tab')
+    assert.equal(tabs.length, 2)
+    assert.equal(tabs[0].props['aria-selected'], true)
+    assert.equal(tabs[1].props['aria-selected'], false)
+    ui.tab('settings')
+    const after = ui.all((node) => node.props.role === 'tab')
+    assert.equal(after[0].props['aria-selected'], false)
+    assert.equal(after[1].props['aria-selected'], true)
+  })
+
+  await test('switching back and forth keeps each page exclusive', async (ui) => {
+    ui.tab('settings')
+    assert.equal(ui.all((node) => node.props['aria-label'] === '工作区与扫描').length, 1)
+    ui.tab('library')
+    assert.equal(ui.all((node) => node.props['aria-label'] === '工作区与扫描').length, 0)
+    assert.equal(ui.all((node) => node.props['aria-label'] === 'Obsidian 仓库设置').length, 0)
+    assert.ok(ui.button('重置筛选'))
+    ui.tab('settings')
+    assert.ok(ui.button('一键清空索引'))
+    assert.equal(ui.all((node) => node.props.placeholder && node.props.placeholder.includes('搜标题')).length, 0)
+  })
+
+  await test('document entry shows type badge and reads text into the drawer', async (ui) => {
+    await ui.flush()
+    // 文档角标显示类型，不再显示品牌
+    const badges = ui.all((node) => node.props.className === 'badge')
+    assert.ok(badges.some((node) => text(node) === '规则'), '文档角标显示类型')
+    assert.equal(badges.some((node) => text(node) === '其他'), false, '文档不显示品牌角标')
+    // 点开卡片 → 抽屉按需读一次正文
+    const card = ui.find((node) => typeof node.props.className === 'string'
+      && node.props.className.indexOf('zl-card') === 0, 'document card')
+    ui.click(card)
+    await ui.flush()
+    const textReq = ui.requests.filter((r) => r.url.indexOf('/dsh-ziliaoku/text?') === 0)
+    assert.equal(textReq.length, 1, '正文只读一次')
+    assert.match(decodeURIComponent(textReq[0].url), /path=D:\/vault\/候选规则清单\.md/)
+    const pre = ui.all((node) => node.props.className === 'zl-doctext')
+    assert.equal(pre.length, 1, '抽屉里出现正文预览')
+    assert.match(text(pre[0]), /文案类返工/)
+    // 文档没有品牌，不弹「请确认品牌」
+    assert.equal(ui.pageText().indexOf('这张图的品牌是推出来的，请确认'), -1)
+    // 文档也不进待确认队列
+    assert.equal(ui.all((node) => node.props['aria-label'] === '工作区与扫描').length, 0)
+  }, {
+    indexItems: [{
+      id: 'd1', title: '候选规则清单', file: '候选规则清单.md', ext: '.md',
+      path: 'D:/vault/候选规则清单.md', brand: '其他', type: '规则',
+      date: '2026-12-20', size: 128, isDraft: false,
+    }],
+    docResponse: { ok: true, kind: 'markdown', text: '# 候选规则\n- 文案类返工', truncated: false },
   })
 
   console.log(`binding UI isolated tests: ${passed}/${passed} passed`)

@@ -16,18 +16,21 @@ export async function createFixtureHarness(label) {
   try {
     mkdirSync(root, { recursive: true })
     mkdirSync(space, { recursive: true })
-    // The production module has no data-root option. Relocate only its two storage
-    // constants in a disposable copy; all tested functions remain the source implementation.
+    // The production module resolves its data root and workspace root from the
+    // environment first (env → workspace registry → legacy fallback). Point both
+    // at the disposable fixture, so the source implementation stays untouched.
+    const previousHome = process.env.DSH_ZILIAOKU_HOME
+    const previousSpace = process.env.DSH_ZILIAOKU_SPACE
+    process.env.DSH_ZILIAOKU_HOME = root.replaceAll('\\', '/')
+    process.env.DSH_ZILIAOKU_SPACE = space.replaceAll('\\', '/')
     let source = readFileSync(new URL('../lib/index.mjs', import.meta.url), 'utf8')
     const replaceOnce = (from, to) => {
       assert.equal(source.split(from).length - 1, 1, `fixture relocation anchor: ${from}`)
       source = source.replace(from, to)
     }
-    replaceOnce("const ROOT = 'H:/DSH/space/资料库'", `const ROOT = ${JSON.stringify(root.replaceAll('\\', '/'))}`)
-    replaceOnce("const SPACE = 'H:/DSH/space'", `const SPACE = ${JSON.stringify(space.replaceAll('\\', '/'))}`)
     // Every filesystem function used by either copied business module is guarded:
     // any attempt to access a path outside this fixture throws before touching it.
-    const fsNames = ['existsSync', 'mkdirSync', 'readFileSync', 'renameSync', 'statSync', 'writeFileSync', 'copyFileSync', 'createReadStream', 'readdirSync', 'unlinkSync', 'realpathSync']
+    const fsNames = ['existsSync', 'mkdirSync', 'readFileSync', 'renameSync', 'statSync', 'writeFileSync', 'copyFileSync', 'createReadStream', 'readdirSync', 'unlinkSync', 'realpathSync', 'openSync', 'readSync', 'closeSync']
     const guardedFs = [
       "import * as fs from 'node:fs'",
       "import { resolve, relative, isAbsolute } from 'node:path'",
@@ -35,7 +38,7 @@ export async function createFixtureHarness(label) {
       'export let accesses = 0',
       'export let denied = 0',
       "function guard(path) { const rel = relative(resolve(root), resolve(path)); if (rel === '..' || rel.startsWith('../') || rel.startsWith('..\\\\') || isAbsolute(rel)) { denied++; throw new Error('FORBIDDEN non-fixture filesystem access: ' + path) }; accesses++ }",
-      ...fsNames.map((name) => `export function ${name}(...args) { guard(args[0]); ${['renameSync', 'copyFileSync'].includes(name) ? 'guard(args[1]);' : ''} return fs.${name}(...args) }`),
+      ...fsNames.map((name) => `export function ${name}(...args) { if (typeof args[0] === 'string') guard(args[0]); ${['renameSync', 'copyFileSync'].includes(name) ? 'guard(args[1]);' : ''} return fs.${name}(...args) }`),
     ].join('\n')
     writeFileSync(join(temp, 'guarded-fs.mjs'), guardedFs)
     assert.equal(source.split("from 'node:fs'").length - 1, 2, 'index fs import count')
@@ -44,6 +47,12 @@ export async function createFixtureHarness(label) {
     assert.equal(bindings.split("from 'node:fs'").length - 1, 1, 'bindings fs import count')
     bindings = bindings.replace("from 'node:fs'", "from './guarded-fs.mjs'")
     writeFileSync(join(temp, 'workspace-bindings.mjs'), bindings)
+    let knowledge = readFileSync(new URL('../lib/knowledge.mjs', import.meta.url), 'utf8')
+    knowledge = knowledge.replace("from 'node:fs'", "from './guarded-fs.mjs'")
+    writeFileSync(join(temp, 'knowledge.mjs'), knowledge)
+    let docText = readFileSync(new URL('../lib/doc-text.mjs', import.meta.url), 'utf8')
+    docText = docText.replace("from 'node:fs'", "from './guarded-fs.mjs'")
+    writeFileSync(join(temp, 'doc-text.mjs'), docText)
     const modulePath = join(temp, 'index.mjs')
     writeFileSync(modulePath, source)
     const m = await import(pathToFileURL(modulePath).href)
@@ -129,7 +138,19 @@ export async function createFixtureHarness(label) {
       setAuth: (value) => { auth = value },
       apply: () => m.apply(ctx),
       summary: () => { check('zero non-fixture filesystem attempts', guardState.denied === 0, { denied: guardState.denied }); console.log(`ISOLATION ${guardState.accesses} filesystem operations confined to OS temp; denied=${guardState.denied}`); console.log(`RESULT ${label}: ${checks} assertions passed`) },
-      close() { try { for (const dispose of disposers.reverse()) dispose() } finally { rmSync(temp, { recursive: true, force: true }); console.log(`CLEANUP temporary fixture removed; filesystem guard denied=${guardState.denied}; production index untouched`); assert.equal(guardState.denied, 0, 'no non-fixture filesystem attempts, including failed runs') } },
+      close() {
+        try {
+          for (const dispose of disposers.reverse()) dispose()
+        } finally {
+          rmSync(temp, { recursive: true, force: true })
+          if (previousHome === undefined) delete process.env.DSH_ZILIAOKU_HOME
+          else process.env.DSH_ZILIAOKU_HOME = previousHome
+          if (previousSpace === undefined) delete process.env.DSH_ZILIAOKU_SPACE
+          else process.env.DSH_ZILIAOKU_SPACE = previousSpace
+          console.log(`CLEANUP temporary fixture removed; filesystem guard denied=${guardState.denied}; production index untouched`)
+          assert.equal(guardState.denied, 0, 'no non-fixture filesystem attempts, including failed runs')
+        }
+      },
     }
   } catch (error) { rmSync(temp, { recursive: true, force: true }); throw error }
 }
