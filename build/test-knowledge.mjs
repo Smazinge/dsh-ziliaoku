@@ -162,6 +162,25 @@ ok('为所有工作区建目录', () => {
   assert.equal(fs.existsSync(path.join(vault, '04_产出索引', '早报')), true)
 })
 
+ok('传入勾选列表时只建勾选的工作区，不给未勾的建', () => {
+  const selected = [workspaces[1]] // 住德加盟海报
+  const r = knowledge.prepareWorkspaces(selected)
+  assert.equal(r.ok, true)
+  assert.equal(r.count, 1, JSON.stringify(r))
+  assert.deepEqual(r.workspaces, ['住德加盟海报'])
+  // 用一个全新 vault 验证：未勾的工作区目录不会出现
+  const freshVault = path.join(tmpRoot, 'fresh-vault')
+  const fresh = createKnowledge({ root: tmpRoot, listWorkspaces: () => workspaces })
+  const cfgPath = path.join(tmpRoot, 'knowledge.json')
+  const oldCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
+  fs.writeFileSync(cfgPath, JSON.stringify({ ...oldCfg, vaultPath: freshVault }), 'utf8')
+  const r2 = fresh.prepareWorkspaces(selected)
+  assert.equal(r2.count, 1, JSON.stringify(r2))
+  assert.equal(fs.existsSync(path.join(freshVault, '03_模板库', '住德加盟海报')), true)
+  assert.equal(fs.existsSync(path.join(freshVault, '03_模板库', '早报')), false)
+  fs.writeFileSync(cfgPath, JSON.stringify(oldCfg), 'utf8')
+})
+
 ok('显式指定工作区时按它落盘，不看当前目录', () => {
   const r = knowledge.writeReworkCard({
     phenomenon: '显式分域', cause: '显式分域原因', scope: '住德加盟海报', cwd: workspaces[0].path,
