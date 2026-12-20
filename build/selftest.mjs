@@ -30,7 +30,7 @@ export async function createFixtureHarness(label) {
     }
     // Every filesystem function used by either copied business module is guarded:
     // any attempt to access a path outside this fixture throws before touching it.
-    const fsNames = ['existsSync', 'mkdirSync', 'readFileSync', 'renameSync', 'statSync', 'writeFileSync', 'copyFileSync', 'createReadStream', 'readdirSync', 'unlinkSync', 'realpathSync', 'openSync', 'readSync', 'closeSync']
+    const fsNames = ['existsSync', 'mkdirSync', 'mkdtempSync', 'readFileSync', 'renameSync', 'rmSync', 'statSync', 'writeFileSync', 'copyFileSync', 'createReadStream', 'readdirSync', 'unlinkSync', 'realpathSync', 'openSync', 'readSync', 'closeSync']
     const guardedFs = [
       "import * as fs from 'node:fs'",
       "import { resolve, relative, isAbsolute } from 'node:path'",
@@ -53,6 +53,12 @@ export async function createFixtureHarness(label) {
     let docText = readFileSync(new URL('../lib/doc-text.mjs', import.meta.url), 'utf8')
     docText = docText.replace("from 'node:fs'", "from './guarded-fs.mjs'")
     writeFileSync(join(temp, 'doc-text.mjs'), docText)
+    // 文档读取入口与旧格式转换器：index.mjs 依赖它们，缺一个就加载不起来
+    let readText = readFileSync(new URL('../lib/read-text.mjs', import.meta.url), 'utf8')
+    writeFileSync(join(temp, 'read-text.mjs'), readText)
+    let legacyOffice = readFileSync(new URL('../lib/legacy-office.mjs', import.meta.url), 'utf8')
+    legacyOffice = legacyOffice.replace("from 'node:fs'", "from './guarded-fs.mjs'")
+    writeFileSync(join(temp, 'legacy-office.mjs'), legacyOffice)
     const modulePath = join(temp, 'index.mjs')
     writeFileSync(modulePath, source)
     const m = await import(pathToFileURL(modulePath).href)

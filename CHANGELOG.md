@@ -1,3 +1,11 @@
+# 资料库插件 1.2.0（2026-12-20）
+
+## 新增
+- 老版本 Office 二进制格式（`.doc` / `.xls` / `.ppt`）也能读正文：转换器探测链 —— Microsoft Office COM → WPS COM → LibreOffice headless → 都没有就明确报错（附每个转换器的失败原因），让你另存为新格式。转换产物走系统临时目录，读完即删。
+- 新增 `lib/legacy-office.mjs`（转换探测链）、`lib/read-text.mjs`（正文读取统一入口）与 `build/test-legacy-office.mjs`（9 项断言）。
+- 新格式（md / txt / docx / xlsx / pptx）**不依赖任何外部程序**：纯 ZIP + XML 解析，装 WPS / Office / LibreOffice 结果都一样，WPS 另存的文件也能直接读。
+- 面板文档预览支持老格式：读之前先转换（提示「正在转换并读取正文…」，可能要十几秒），正文区标注「老格式已自动转换」。
+
 # 资料库插件 1.1.0（2026-12-20）
 
 ## 新增

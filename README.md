@@ -91,6 +91,19 @@ ziliao_archive({ path: "H:/DSH/space/住德加盟海报/成品海报/xxx.png",
 | Word | `.docx` | `word/document.xml`，按段落分行 |
 | Excel | `.xlsx` | 共享字符串 + 各工作表，单元格用 Tab 分隔 |
 | PowerPoint | `.pptx` | 各页幻灯片文字，页与页之间空一行 |
+| Word 老格式 | `.doc` | 先转成 `.docx` 再读（见下） |
+| Excel 老格式 | `.xls` | 先转成 `.xlsx` 再读 |
+| PowerPoint 老格式 | `.ppt` | 先转成 `.pptx` 再读 |
+
+- **新格式不依赖任何外部程序**：docx / xlsx / pptx 就是标准 OOXML（ZIP + XML），
+  插件自己解 —— 装 WPS、装 Office、装 LibreOffice、甚至什么都不装，结果都一样。
+  WPS 另存的文件也能直接读。
+- **老格式要借外部程序转换**：`.doc/.xls/.ppt` 是二进制老格式，正文藏在私有结构里。
+  插件按顺序探测：**Microsoft Office COM → WPS COM → LibreOffice headless**，
+  都没有就明确报错（附上每个转换器的失败原因），让你另存为新格式。
+  转换产物走系统临时目录，**读完立刻删**，不留在磁盘上。
+  （Office 与 WPS 的 COM 分支未在作者本机验证过 —— 那台机器的 Office 共享库损坏，
+  只验证到「没有转换器时给出可执行提示」这条路径。）
 
 - **只读**：正文不进索引，面板上点开文档时现读现显示；AI 侧用 `ziliao_read` 工具读。
 - **收录口径与图片不同**：文档没有品牌概念，按工作区与类型收录，不受三大品牌白名单限制；
@@ -329,7 +342,7 @@ mtime 全被压在 08:59~09:02 同一分钟内 —— 那是批量拷贝的时�
 | POST | `/dsh-ziliaoku/scan` | 扫描补录 `{workspaces?}` |
 | POST | `/dsh-ziliaoku/remove` | 摘索引 `{ids: []}` |
 | GET | `/dsh-ziliaoku/file?path=` | 原图直出（限 `H:/DSH/space`、`H:/资料库`、`H:/模板`） |
-| GET | `/dsh-ziliaoku/text?path=&maxChars=` | 读文档正文（md / txt / docx / xlsx / pptx），返回 `{ok, kind, text, truncated}` |
+| GET | `/dsh-ziliaoku/text?path=&maxChars=` | 读文档正文（md / txt / docx / xlsx / pptx；doc / xls / ppt 自动转换），返回 `{ok, kind, text, truncated}` |
 | GET | `/dsh-ziliaoku/thumb?path=&size=` | 缩略图（长边 120~720，缓存键含尺寸） |
 | POST | `/dsh-ziliaoku/visual` | 只跑画面终稿判定 |
 | POST | `/dsh-ziliaoku/purge` | 过程稿移到回收站 `{ids: []}` |
@@ -368,6 +381,10 @@ ELECTRON_RUN_AS_NODE=1 "H:/DSH/程序/DeepSeek Harness.exe" build/selftest.mjs
 **`build/test-doc-text.mjs`** — 12 项断言，专测正文抽取：
 md / txt 直读、docx 按段落分行、xlsx 单元格与共享字符串、pptx 分页、
 超限截断、坏压缩包与不支持类型的报错。
+
+**`build/test-legacy-office.mjs`** — 9 项断言，专测旧格式转换探测链：
+类别映射、新格式不经过转换链、转换成功读到正文且临时目录清干净、
+产物不是 OOXML 时自动换下一个、没有转换器时给出可执行提示、真实探测链在本机的结果。
 
 **`build/test-docs-index.mjs`** — 8 项断言，专测文档入库：
 md / txt 进索引、工作区根层文稿也收、工程文件仍然不收、
