@@ -138,8 +138,20 @@ export async function createFixtureHarness(label) {
         return { status: 500, json: { error: String(error && error.message || error) } }
       }
     }
+    async function callApi(path, body = {}) {
+      const registered = fetchRoutes.get(path)
+      assert.ok(registered, 'authenticated fetch route registered: ' + path)
+      const req = new Request('http://dsh.local' + path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const res = await registered.fetch(req)
+      const text = await res.text()
+      return { status: res.status, json: text ? JSON.parse(text) : null }
+    }
     return {
-      m, root, space, check, workspace, file, call,
+      m, root, space, check, workspace, file, call, callApi,
       index: join(root, 'index.json'),
       setRegistry: (value) => { registry = value },
       setAuth: (value) => { auth = value },

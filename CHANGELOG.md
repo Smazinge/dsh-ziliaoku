@@ -1,3 +1,20 @@
+# 资料库插件 1.3.2（2026-12-22）
+
+## 修复：缩略图失败时回退原图，避免灰块
+- 目标机器若没有 Python/Pillow，缩略图生成失败（后端 500），前端 `onError` 原本把图隐藏成灰块，用户误以为「一直在加载」。
+- 卡片、抽屉预览、全屏三处缩略图 `onError` 改为回退原图 URL（`/dsh-ziliaoku/file`），让浏览器自己解码显示；原图也失败才用占位符。用 `dataset.thumbFallback` 防无限重试。
+- 说明：回退原图在首屏只 12 张的情况下可接受；大图会比缩略图慢，但至少能显示，不再是灰块。
+
+## 优化：首屏只渲染 12 张卡片，滚动自动加载
+- 原来首屏一次渲染 60 张卡片、发 60 个缩略图请求，298 条索引时首屏卡顿。改为 `PAGE_SIZE=12`，首屏只渲染 12 张。
+- 新增 IntersectionObserver 哨兵：滚到底自动加载下一页（rootMargin 240px），无 IO 时保留「加载更多」按钮兜底。
+- 新增 UI 测试断言首屏 12 张 + 加载更多 + 哨兵存在（UI 24/24）。
+
+## 优化：面板打开不再白等 Agent 模型探测
+- `visual-setup` 的 `setup` 原本无条件调用 `agentVisionProbe`（走 `llm.resolveModelInfo` 连模型服务），而面板每次打开都会自动触发；用户默认用免费引擎（auto/ocr/rule）根本不需要 Agent，却要白等模型服务响应。
+- 改为只在用户显式选「Agent 图片模型」时才探测；免费模式直接跳过，秒回。探测开关抽成纯函数 `shouldProbeAgent`，新增 `build/test-visual-setup-perf.mjs`（6 项）断言免费模式不探测、agent 模式才探测。
+- `ocrRuntimeReady` 加 try/catch 兜底：文件系统探测异常时返回 false 而非让整个 setup 500。
+
 # 资料库插件 1.3.1（2026-12-22）
 
 ## 优化：缩略图合批生成，解决首屏图片加载慢

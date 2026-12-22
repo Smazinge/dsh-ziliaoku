@@ -785,6 +785,22 @@ async function main() {
     }],
   })
 
+  await test('first screen renders only 12 cards with a load-more sentinel', async (ui) => {
+    await ui.flush()
+    const cards = ui.all((node) => typeof node.props.className === 'string'
+      && node.props.className.indexOf('zl-card') === 0)
+    assert.equal(cards.length, 12, 'first screen renders 12 cards, not all 20')
+    assert.ok(ui.button('加载更多（还有 8 条）'), 'load-more button shows remaining count')
+    const sentinel = ui.find((node) => node.props.className === 'zl-load-sentinel', 'load-more sentinel')
+    assert.ok(sentinel, 'auto-load sentinel present')
+  }, {
+    indexItems: Array.from({ length: 20 }, (_, i) => ({
+      id: 'p' + i, title: '海报' + i, file: 'p' + i + '.png', ext: '.png', path: 'D:/vault/p' + i + '.png',
+      brand: '爱屿', brandSource: 'path', type: '海报', workspace: '爱屿海报',
+      date: '2026-12-2' + (i % 10), size: 100, isDraft: false,
+    })),
+  })
+
   console.log(`binding UI isolated tests: ${passed}/${passed} passed`)
   console.log('Isolation: actual lib/client.js; VM React/hooks/DOM/fetch stubs; no host requests or user-data writes')
 }
