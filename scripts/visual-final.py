@@ -1,21 +1,20 @@
 # -*- coding: utf-8 -*-
-"""画面终稿判定：按「画面指纹 + 时间链」判出每个主题每个品牌的终稿。
+"""图片终稿判定：同一来源、同品牌、同标题下按时间链取最后一稿。
 
 调用方式（宿主侧 spawn）：
     python visual-final.py --index <index.json> --out <visual.json>
 输出 JSON：
     { generatedAt, algo, items: { path: {isFinal, topic, brand, realTime, ...} } }
 
-判定口径（用户 2026-12-11 拍板）：
-  1. 同一来源（所选工作区或本地文件夹）、同一主题、同一品牌下，
-     只留时间最晚的那一张为终稿，其余为过程稿
+判定口径：
+  1. 同一来源（所选工作区或本地文件夹）、同一标题、同一品牌下，
+      只留时间最晚的那一张为终稿，其余为过程稿
   2. 时间优先取文件名内嵌的真实出图时间，文件名没有才用 mtime
      （实测 569 张里 453 张被拷贝过，mtime 不可信）
   3. 时间并列时，按版本号 → 目录 → 文件名 依次比较
 
-不做画面相似度硬聚类：同一主题迭代后画面会全变（如大雪节气从初版到
-模型绘LOGO版），靠画面相似度会把它们拆成多个"终稿"。画面指纹只作为
-辅助字段输出（hash），供面板判重与「找相似」用。
+画面相似度不参与终稿归并；不同品牌即便同提示词同构图也各留最后一稿。
+此脚本不从像素颜色推断品牌；品牌必须来自索引证据或人工确认。
 """
 import argparse
 import io
@@ -175,6 +174,17 @@ def topic_of(fname):
     return s.lower()
 
 
+def title_topic(title, fallback):
+    """Use the visible title when present, normalizing timestamps and draft suffixes."""
+    value = str(title or "").strip()
+    if not value:
+        return fallback
+    # makeRecord's default title is the filename stem, so use the same cleanup
+    # for title and filename to keep timestamped iterations in one version group.
+    value = re.sub(r"\s+", " ", value)
+    return topic_of(value) or fallback
+
+
 # 备份/旧版标记：画面相同、时间也相同时，这些应让位于正版
 BACKUP_MARK = re.compile(r"(备份|_旧_|^旧_|旧版|old|bak|copy|副本)", re.I)
 
@@ -204,6 +214,8 @@ def main():
     for it in items:
         if it.get("ext", "").lower() not in IMG_EXT:
             continue
+        if it.get("source") == "ai":
+            continue
         p = it["path"]
         try:
             mt = datetime.fromtimestamp(os.stat(p).st_mtime)
@@ -213,80 +225,37 @@ def main():
         recs.append({
             "path": p,
             "file": it.get("file", ""),
+            "title": it.get("title", ""),
             "workspace": it.get("workspace", "") or "",
             "scope": it.get("sourceFolderId") or it.get("workspace") or "",
             "brand": it.get("brand", "") or "其他",
-            "topic": topic_of(it.get("file", "")),
+            "brandSource": it.get("brandSource", "") or "none",
+            "namedColor": ("blue" if re.search(r"蓝色|蓝系|蓝版|蓝底|blue", str(it.get("title", "") or it.get("file", "")), re.I) else
+                           "orange" if re.search(r"橙色|橙系|橙版|橙底|orange", str(it.get("title", "") or it.get("file", "")), re.I) else ""),
+            "topic": title_topic(it.get("title", ""), topic_of(it.get("file", ""))),
+            "visualColor": it.get("visualColor") or it.get("color") or "",
             "version": version_of(it.get("file", "")),
             "realTime": (name_t or mt).isoformat(),
             "timeFrom": "filename" if name_t else "mtime",
-            "hash": dhash(p),
+            "hash": "",  # retained as an empty compatibility field; no pixel scan in finality hot path
         })
 
-    # ---- 分组：同来源 + 同主题 或 同画面，都算一组 ----
-    #
-    # 两条边合并成连通分量，每组只留时间最晚的一张：
-    #   边 A「同来源 + 同品牌 + 同主题」：处理同一主题的版本迭代（画面可能全变）
-    #   边 B「同来源 + 同品牌 + 画面几乎相同」：处理主题键被修饰词拆开、
-    #        但画面其实一样的副本（如 -新LOGO / -旧LOGO备份 / 无后缀）
-    #
-    # 只用边 A 会漏掉「画面一样但主题名不同」的重复；
-    # 只用边 B 会把同主题改版后的不同画面各算一张终稿。
-    # 来源必须参与分组，否则不同工作区里的同名同主题图会互相顶掉终稿。
-    parent = {r["path"]: r["path"] for r in recs}
-
-    def find(x):
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[rb] = ra
-
-    # 边 A：同来源 + 同品牌 + 同主题
-    by_key = {}
-    for r in recs:
-        k = (r["scope"], r["brand"], r["topic"])
-        if k in by_key:
-            union(by_key[k], r["path"])
-        else:
-            by_key[k] = r["path"]
-
-    # 边 B：同来源同品牌内画面几乎相同（dhash 距离 <= DUP_THRESH）
-    by_brand = {}
-    for r in recs:
-        by_brand.setdefault((r["scope"], r["brand"]), []).append(r)
-    dup_pairs = 0
-    for brand, lst in by_brand.items():
-        n = len(lst)
-        for i in range(n):
-            hi = lst[i].get("hash")
-            if hi is None:
-                continue
-            for j in range(i + 1, n):
-                hj = lst[j].get("hash")
-                if hj is None:
-                    continue
-                if hamming(hi, hj) <= DUP_THRESH:
-                    union(lst[i]["path"], lst[j]["path"])
-                    dup_pairs += 1
-    if dup_pairs:
-        print(f"  画面去重：{dup_pairs} 对画面几乎相同的图已归为一组")
-
+    # ---- 分组：同来源 + 同品牌（若记录带可靠色类则也隔离）+ 同展示标题 ----
+    # 视觉相似度只输出供诊断，不再参与终稿合并：同一提示词在不同品牌下
+    # 可能有相似构图，跨品牌合并会误吞一个品牌的终稿。
     groups = {}
     for r in recs:
-        groups.setdefault(find(r["path"]), []).append(r)
-    print(f"归并到 {len(groups)} 组（同主题或同画面）")
+        color_scope = r["visualColor"] or r["namedColor"]
+        k = (r["scope"], r["brand"], color_scope, r["topic"])
+        groups.setdefault(k, []).append(r)
+    print(f"归并到 {len(groups)} 组（来源 + 品牌/色类 + 标题）")
 
     out = {}
     finals = 0
     scraps = 0
-    for _root, members in groups.items():
-        # 一组可能跨主题（画面相同但名字不同），品牌与主题取组内最晚那张的
-        # 排序键：时间 → 正版优先（备份/旧版靠前）→ 版本号 → 目录 → 文件名
+    for group_key, members in groups.items():
+        # 文件名内嵌时间优先；缺失时用 mtime。品牌、颜色和来源不可跨组比较。
+        # 时间并列时旧版/备份优先靠前，再按版本与路径稳定决胜。
         members.sort(key=lambda r: (
             r["realTime"], rank_of(r["file"]), r["version"],
             os.path.dirname(r["path"]), r["file"],
@@ -306,10 +275,15 @@ def main():
             out[r["path"]] = {
                 "brand": r["brand"],
                 "workspace": r["workspace"],
+                "sourceFolderId": r["scope"] if r["scope"] != r["workspace"] else "",
                 "scope": r["scope"],
                 "topic": r["topic"],
                 "groupTopic": tp,
                 "topicSize": len(members),
+                "visualColor": r["visualColor"],
+                "namedColor": r["namedColor"],
+                "brandSource": r["brandSource"],
+                "groupKey": "|".join(group_key),
                 "isFinal": is_final,
                 "isScrap": bool(SCRAP.search(r["file"]) or INTERMEDIATE.search(base)),
                 "realTime": r["realTime"],
@@ -317,12 +291,14 @@ def main():
                 "version": r["version"],
             }
 
-    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    out_dir = os.path.dirname(args.out)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
     tmp = args.out + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({
             "generatedAt": datetime.now().isoformat(),
-            "algo": "workspace+topic+brand+latest-wins",
+            "algo": "source+brand+title+latest-wins",
             "images": len(out),
             "finals": finals,
             "items": out,

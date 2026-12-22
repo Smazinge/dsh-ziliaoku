@@ -45,13 +45,16 @@ function text(node) {
 const sameDeps = (a, b) => Array.isArray(a) && Array.isArray(b)
   && a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
 
-function harness({ pickerPath = null, indexItems: initialItems = [], docResponse: initialDoc = null } = {}) {
+function harness({ pickerPath = null, indexItems: initialItems = [], docResponse: initialDoc = null, indexResponder: initialIndexResponder = null, visualResponder: initialVisual = null, confirmResponder: initialConfirm = null } = {}) {
   const hooks = [], requests = [], queue = [], cleanups = [], listeners = new Map(), timers = new Map()
   let selectedPath = pickerPath
   let hookIndex = 0, dirty = true, tree, component, effects = [], timerId = 0
   // 夹具：索引条目与文档正文（面板按需读一次）
   let indexItems = initialItems
   let docResponse = initialDoc || { ok: true, kind: 'markdown', text: '', truncated: false }
+  let indexResponder = initialIndexResponder
+  let visualResponder = initialVisual
+  let confirmResponder = initialConfirm
   function slot(kind) {
     const index = hookIndex++
     if (!hooks[index]) hooks[index] = { kind }
@@ -80,6 +83,11 @@ function harness({ pickerPath = null, indexItems: initialItems = [], docResponse
       if (!sameDeps(memo.deps, deps)) { memo.value = fn(); memo.deps = deps }
       return memo.value
     },
+    useRef(initial) {
+      const ref = slot('ref')
+      if (!('value' in ref)) ref.value = { current: initial }
+      return ref.value
+    },
     useCallback(fn, deps) {
       const memo = slot('callback')
       if (!sameDeps(memo.deps, deps)) { memo.value = fn; memo.deps = deps }
@@ -100,6 +108,7 @@ function harness({ pickerPath = null, indexItems: initialItems = [], docResponse
   const window = {
     confirm: () => false,
     setTimeout: setTimer, clearTimeout: (id) => timers.delete(id),
+    setInterval: setTimer, clearInterval: (id) => timers.delete(id),
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, new Set())
       listeners.get(type).add(fn)
@@ -110,12 +119,51 @@ function harness({ pickerPath = null, indexItems: initialItems = [], docResponse
     body: {}, documentElement: { dataset: {} }, querySelector: () => null,
     head: { appendChild() {} }, createElement: () => ({ dataset: {}, remove() {} }),
   }
+  let indexReqCount = 0
+  let visualEnginePref = 'ocr'
   const fetch = async (url, options = {}) => {
     const method = options.method || 'GET'
     requests.push({ url, method, options })
+    if (url === '/api/dsh-ziliaoku/visual-setup' && method === 'POST') {
+      const body = JSON.parse(options.body || '{}')
+      if (body.action === 'visual_engine') {
+        if (!['auto', 'ocr', 'rule', 'agent'].includes(body.engine)) return response(400, { ok: false, error: 'bad engine' })
+        visualEnginePref = body.engine
+        return response(200, { ok: true, visualEngine: visualEnginePref, preference: visualEnginePref })
+      }
+      if (body.action === 'ocr_install') return response(200, { ok: true, installed: true, hint: 'OCR 运行时已就绪' })
+      if (body.action === 'setup') {
+        const pref = visualEnginePref
+        return response(200, {
+          ok: true, ready: true, recommended: pref === 'auto' ? 'ocr' : pref, preference: pref,
+          agent: { ready: true, provider: 'fixture-vision', model: 'vision-model', reason: '当前模型支持图片输入' },
+          ocr: { ready: true, bundled: false, reason: 'PP-OCRv4 文字识别可用（插件数据目录运行时）' },
+          rule: { ready: true, reason: '颜色规则可用（弱线索，需人工确认）' },
+          hint: '已选择 PP-OCRv4 文字识别。',
+        })
+      }
+      return response(400, { ok: false, error: 'unknown action' })
+    }
+    if (url === '/api/dsh-ziliaoku/visual-brand' && method === 'POST') {
+      const body = JSON.parse(options.body || '{}')
+      if (body.action === 'pending') return response(200, { ok: true, count: 0, candidates: [] })
+      if (body.action === 'classify') return visualResponder
+        ? visualResponder(body)
+        : response(400, { ok: false, error: '视觉识别未启用' })
+      if (body.action === 'confirm') return confirmResponder
+        ? confirmResponder(body)
+        : response(400, { ok: false, error: '没有候选' })
+    }
     if (url.startsWith('/dsh-ziliaoku/index?') && method === 'GET') {
+      if (indexResponder) return indexResponder(url, options, ++indexReqCount)
+      const brands = {}, types = {}
+      for (const item of indexItems) {
+        const brand = item.brand || '其他', type = item.type || '其他'
+        brands[brand] = (brands[brand] || 0) + 1
+        types[type] = (types[type] || 0) + 1
+      }
       return response(200, {
-        items: indexItems, brands: {}, types: {},
+        items: indexItems, brands, types,
         total: indexItems.length, count: indexItems.length,
       })
     }
@@ -131,7 +179,7 @@ function harness({ pickerPath = null, indexItems: initialItems = [], docResponse
   let definition
   window.__ModuleLoader__ = { load(value) { definition = value } }
   const sandbox = vm.createContext({
-    window, document, fetch, URLSearchParams, console,
+    window, document, fetch, URLSearchParams, AbortController, console,
     navigator: { clipboard: { writeText: async () => {} } },
     getComputedStyle: () => ({ color: 'rgb(0,0,0)', backgroundColor: 'rgb(255,255,255)' }),
     MutationObserver: class { observe() {} disconnect() {} },
@@ -177,6 +225,10 @@ function harness({ pickerPath = null, indexItems: initialItems = [], docResponse
       // Explicitly drain microtasks and renders, including async fetch/json/load chains.
       for (let i = 0; i < 12; i++) { await new Promise((done) => setImmediate(done)); render() }
     },
+    async runTimers() {
+      for (const fn of [...timers.values()]) { try { await fn() } catch (_e) {} }
+      await api.flush()
+    },
     find(predicate, message = 'expected rendered element') {
       render()
       const found = descendants(tree).find(predicate)
@@ -220,6 +272,9 @@ function harness({ pickerPath = null, indexItems: initialItems = [], docResponse
     folderRequests() { return requests.filter((request) => request.url === FOLDERS) },
     setPickerPath(value) { selectedPath = value },
     setIndexItems(value) { indexItems = Array.isArray(value) ? value : [] },
+    setIndexResponder(fn) { indexResponder = fn; indexReqCount = 0 },
+    setVisualResponder(fn) { visualResponder = fn },
+    setConfirmResponder(fn) { confirmResponder = fn },
     setDocResponse(value) { docResponse = value },
     async open(result = response(200, listing())) {
       api.tab('settings')
@@ -279,7 +334,7 @@ async function main() {
     await ui.flush()
     assert.match(confirmation, /全部 435 条索引/)
     assert.match(confirmation, /不删除原图、不改来源设置/)
-    assert.equal(ui.requests.filter((r) => r.method === 'POST').length, 0)
+    assert.equal(ui.requests.filter((r) => r.method === 'POST' && r.url.includes('index-clear')).length, 0)
     assert.match(ui.clearStatus(), /已取消/)
   })
   await test('confirmed clear posts revision once and independently verifies zero', async (ui) => {
@@ -309,7 +364,7 @@ async function main() {
     ui.click(ui.button('一键清空索引'))
     await ui.flush()
     assert.match(ui.clearStatus(), /索引已变化/)
-    assert.equal(ui.requests.filter((r) => r.method === 'POST').length, 1)
+    assert.equal(ui.requests.filter((r) => r.method === 'POST' && r.url.includes('index-clear')).length, 1)
   })
   await test('local folder picker cancel is a no-op; selection posts only the chosen absolute path', async (ui) => {
     await ui.open()
@@ -512,12 +567,62 @@ async function main() {
     ui.tab('settings')
     assert.equal(ui.all((node) => node.props['aria-label'] === '工作区与扫描').length, 1, '资料来源归入设置页')
     assert.equal(ui.all((node) => node.props['aria-label'] === 'Obsidian 仓库设置').length, 1, 'Obsidian 仓库归入设置页')
-    assert.equal(ui.all((node) => node.props['aria-label'] === '候选规则与正式规则').length, 1, '规则归入设置页')
-    assert.equal(ui.all((node) => node.props['aria-label'] === '维护').length, 1, '维护归入设置页')
+    assert.equal(ui.all((node) => node.props['aria-label'] === '候选规则与正式规则').length, 1, '候选规则操作区归入设置页')
+    assert.equal(ui.all((node) => node.props['aria-label'] === '维护缓存').length, 1, '缩略图缓存维护归入设置页')
     assert.ok(ui.button('清缩略图缓存'), '缩略图清理在设置页的维护里')
     assert.equal(ui.all((node) => node.props.placeholder && node.props.placeholder.includes('搜标题')).length, 0, '搜索框不在设置页')
     assert.equal(ui.all((node) => node.type === 'button' && text(node) === '重置筛选').length, 0, '资料库操作不在设置页')
     assert.ok(ui.button('扫描补录'), '扫描补录两页都在')
+  })
+
+  await test('rapid brand changes cannot let stale response overwrite the latest filter', async (ui) => {
+    const pending = []
+    const row = (id, brand) => ({
+      id, title: brand + '作品', file: brand + '作品.png', ext: '.png', path: 'D:/fixture/' + id + '.png',
+      brand, brandSource: 'filename', type: '海报', date: '2026-12-21', size: 10, isDraft: false,
+    })
+    ui.setIndexResponder((url, options, indexReqCount) => {
+      const brand = new URL('http://fixture' + url).searchParams.get('brand') || ''
+      // 第一次是组件初始请求：立刻给 chip 计数，后面三次故意延迟。
+      if (indexReqCount === 1) return Promise.resolve(response(200, {
+        items: [row('z', '住德'), row('s', '世家')],
+        brands: { '住德': 1, '世家': 1 }, types: { '海报': 2 }, total: 2, count: 2,
+      }))
+      return new Promise((resolve) => pending.push({ brand, resolve, options }))
+    })
+    await ui.flush()
+    assert.ok(ui.all((node) => node.type === 'button' && text(node).indexOf('住德') === 0).length, 'brand chips missing: ' + ui.pageText().slice(0, 900) + ' requests=' + ui.requests.map((r) => r.url).join('|'))
+    assert.ok(ui.all((node) => node.type === 'button' && text(node).indexOf('世家') === 0).length)
+
+    // 快速改品牌；故意让旧筛选响应最后返回。
+    const chips = () => ui.all((node) => node.type === 'button' && node.props.className && node.props.className.indexOf('zl-chip') === 0)
+    const brandZ = chips().find((node) => text(node).indexOf('住德') === 0)
+    assert.ok(brandZ, 'fixture must expose 住德 chip')
+    ui.click(brandZ)
+    const resetBrand = chips().find((node) => text(node).indexOf('住德') === 0)
+    assert.ok(resetBrand)
+    ui.click(resetBrand) // 取消住德
+    const brandS = chips().find((node) => text(node).indexOf('世家') === 0)
+    assert.ok(brandS, 'fixture must expose 世家 chip')
+    ui.click(brandS)
+    assert.equal(pending.length, 2)
+    assert.deepEqual(pending.map((request) => request.brand), ['', '世家'])
+    assert.equal(pending[0].options.signal.aborted, true)
+    // 最新请求先返回。
+    pending[1].resolve(response(200, { items: [row('s', '世家')], brands: { '世家': 1, '住德': 1 }, types: { '海报': 1 }, total: 2, count: 1 }))
+    await ui.flush()
+    assert.match(ui.pageText(), /世家作品/)
+    // 旧请求迟到：不可覆盖列表或结束最新请求的 loading 状态。
+    pending[0].resolve(response(200, { items: [row('a', '爱屿')], brands: { '世家': 1, '住德': 1 }, types: { '海报': 2 }, total: 2, count: 2 }))
+    await ui.flush()
+    assert.match(ui.pageText(), /世家作品/)
+    assert.equal(ui.pageText().includes('住德作品'), false)
+    assert.equal(ui.pageText().includes('爱屿作品'), false)
+  }, {
+    indexItems: [
+      { id: 'z', title: '住德作品', file: '住德作品.png', ext: '.png', path: 'D:/fixture/z.png', brand: '住德', type: '海报', date: '2026-12-21' },
+      { id: 's', title: '世家作品', file: '世家作品.png', ext: '.png', path: 'D:/fixture/s.png', brand: '世家', type: '海报', date: '2026-12-21' },
+    ],
   })
 
   await test('tab bar is exposed as tabs with aria-selected', async (ui) => {
@@ -547,8 +652,9 @@ async function main() {
     await ui.flush()
     // 文档角标显示类型，不再显示品牌
     const badges = ui.all((node) => node.props.className === 'badge')
-    assert.ok(badges.some((node) => text(node) === '规则'), '文档角标显示类型')
-    assert.equal(badges.some((node) => text(node) === '其他'), false, '文档不显示品牌角标')
+    assert.ok(badges.some((node) => text(node) === '海报设计'), '文档角标显示来源工作区')
+    assert.ok(badges.some((node) => text(node) === '规则'), '文档次级角标保留文件类型')
+    assert.equal(badges.some((node) => text(node) === '其他'), false, '文档不显示虚假的其他品牌角标')
     // 点开卡片 → 抽屉按需读一次正文
     const card = ui.find((node) => typeof node.props.className === 'string'
       && node.props.className.indexOf('zl-card') === 0, 'document card')
@@ -568,9 +674,85 @@ async function main() {
     indexItems: [{
       id: 'd1', title: '候选规则清单', file: '候选规则清单.md', ext: '.md',
       path: 'D:/vault/候选规则清单.md', brand: '其他', type: '规则',
+      workspace: '海报设计',
       date: '2026-12-20', size: 128, isDraft: false,
     }],
     docResponse: { ok: true, kind: 'markdown', text: '# 候选规则\n- 文案类返工', truncated: false },
+  })
+
+  await test('settings shows visual setup status without the removed local model module', async (ui) => {
+    ui.tab('settings')
+    await ui.flush()
+    assert.match(ui.pageText(), /识图模型一键配置/)
+    assert.match(ui.pageText(), /已可用：OCR 文字识别（PP-OCRv4/)
+    assert.match(ui.pageText(), /自动（免费优先）/)
+    assert.match(ui.pageText(), /Agent 图片模型（云端计费）/)
+    const ocrChip = ui.button('OCR 文字识别')
+    assert.ok(ocrChip && ocrChip.props.className.includes(' on') && ocrChip.props['aria-pressed'] === true, 'OCR engine chip is selected')
+    assert.doesNotMatch(ui.pageText(), /SmolVLM2|本地识图模型|一键下载/)
+    assert.equal(ui.all((node) => node.type === 'button' && text(node).includes('本地模型')).length, 0)
+  })
+
+  await test('visual engine can switch freely; paid Agent requires explicit confirmation', async (ui) => {
+    ui.tab('settings')
+    await ui.flush()
+    ui.setConfirm(() => true)
+    ui.click(ui.button('自动（免费优先）'))
+    await ui.flush()
+    const switchReq = ui.requests.filter((r) => r.url === '/api/dsh-ziliaoku/visual-setup'
+      && /"action":"visual_engine"/.test(r.options.body))
+    assert.equal(switchReq.length, 1, 'engine switch posts preference')
+    assert.match(switchReq[0].options.body, /"engine":"auto"/)
+    assert.equal(ui.button('自动（免费优先）').props['aria-pressed'], true)
+    let warn = ''
+    ui.setConfirm((message) => { warn = message; return false })
+    ui.click(ui.button('Agent 图片模型（云端计费）'))
+    await ui.flush()
+    assert.match(warn, /可能产生扣费/)
+    assert.equal(ui.button('自动（免费优先）').props['aria-pressed'], true, 'cancelled paid switch leaves free preference')
+  })
+
+  await test('image drawer offers opt-in visual candidate and explicit confirmation', async (ui) => {
+    await ui.flush()
+    ui.setConfirm(() => true)
+    const card = ui.find((node) => typeof node.props.className === 'string'
+      && node.props.className.indexOf('zl-card') === 0, 'image card')
+    ui.click(card)
+    await ui.flush()
+    const classifyBtn = ui.button('调用视觉模型识别')
+    assert.ok(classifyBtn, 'image drawer exposes visual classify button')
+    const beforeVisual = ui.requests.filter((r) => r.url === '/api/dsh-ziliaoku/visual-brand').length
+    ui.click(classifyBtn)
+    await ui.flush()
+    const visualReqs = ui.requests.filter((r) => r.url === '/api/dsh-ziliaoku/visual-brand')
+    assert.equal(visualReqs.length, beforeVisual + 1, 'classify calls visual route once')
+    assert.match(visualReqs[visualReqs.length - 1].options.body, /"action":"classify"/)
+    assert.match(ui.pageText(), /住德 \/ 招聘海报 \/ 蓝色 · 91%/, 'candidate shown with category and model confidence')
+    assert.match(ui.pageText(), /OCR 文字识别/, 'OCR engine label shown for OCR candidate')
+    assert.match(ui.pageText(), /尚未写入品牌|candidate|需你确认/)
+    const confirmBtn = ui.button('确认 住德 · 招聘海报')
+    assert.ok(confirmBtn, 'candidate has explicit confirm button')
+    ui.click(confirmBtn)
+    await ui.flush()
+    const confirmReq = ui.requests.filter((r) => r.url === '/api/dsh-ziliaoku/visual-brand'
+      && /"action":"confirm"/.test(r.options.body))
+    assert.equal(confirmReq.length, 1, 'confirm posts explicit action')
+    assert.match(confirmReq[0].options.body, /"type":"招聘海报"/, 'explicit confirmation carries the OCR category too')
+    assert.match(ui.pageText(), /已人工确认品牌：住德 · 类别：招聘海报/)
+  }, {
+    indexItems: [{
+      id: 'v1', title: '门店图', file: '门店.png', ext: '.png', path: 'D:/vault/门店.png',
+      brand: '其他', brandSource: 'none', type: '海报', workspace: '海报设计',
+      date: '2026-12-21', size: 128, isDraft: false,
+    }],
+    visualResponder: (body) => response(200, {
+      ok: true, analyzed: 1, candidates: [{
+        id: 'v1', title: '门店图', path: 'D:/vault/门店.png', workspace: '海报设计',
+        currentBrand: '其他', brandSource: 'none',
+        candidate: { brand: '住德', category: '招聘海报', color: '蓝色', confidence: 0.91, reason: 'OCR 命中品牌与类别', engine: 'ocr' },
+      }],
+    }),
+    confirmResponder: () => response(200, { ok: true, changed: 1, candidateRemoved: true }),
   })
 
   console.log(`binding UI isolated tests: ${passed}/${passed} passed`)

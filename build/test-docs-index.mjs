@@ -39,12 +39,17 @@ const psdPath = join(docsDir, '工程.psd')
 const txtPath = join(docsDir, '说明.txt')
 const mdPath = join(docsDir, '候选规则清单.md')
 const newDocPath = join(docsDir, '登记.txt')
+const proposalPath = join(docsDir, '提案-住德.txt')
+const mixedPath = join(docsDir, '联合方案.md')
 writeFileSync(rootDoc, '# 根层文稿\n', 'utf8')
 writeFileSync(outputDoc, '# 成品说明\n', 'utf8')
 writeFileSync(pngPath, 'fake-png', 'utf8')
 writeFileSync(psdPath, 'fake-psd', 'utf8')
 writeFileSync(txtPath, '一行说明\n', 'utf8')
 writeFileSync(mdPath, '# 候选规则\n- 文案类返工\n', 'utf8')
+writeFileSync(mdPath, '# 候选规则\n- 文案类返工\n', 'utf8')
+writeFileSync(proposalPath, '住德地产蓝色主视觉：门店招募执行方案\n', 'utf8')
+writeFileSync(mixedPath, '住德与世家联合活动，两套方向\n', 'utf8')
 
 // 一个绑定的工作区 + 一个本地文件夹来源
 writeFileSync(join(data, 'workspace-bindings.json'), JSON.stringify({
@@ -111,10 +116,20 @@ try {
   check('查询能返回文档条目并计入统计', () => {
     const result = index.query(new URLSearchParams())
     assert.equal(result.ok, true)
-    assert.equal(result.count, 4, JSON.stringify(result.count))
-    assert.equal(result.total, 4, JSON.stringify(result.total))
+    assert.equal(result.count, 6, JSON.stringify(result.count))
+    assert.equal(result.total, 6, JSON.stringify(result.total))
     assert.ok(result.items.some((it) => it.ext === '.md'))
     assert.ok(result.items.some((it) => it.ext === '.txt'))
+  })
+
+  check('品牌统计切换与当前筛选卡片一致，total 保持全库计数', () => {
+    const all = index.query(new URLSearchParams())
+    const zhude = index.query(new URLSearchParams({ brand: '住德' }))
+    assert.ok(zhude.count <= all.count)
+    assert.equal(zhude.total, all.total)
+    assert.ok(zhude.brands['住德'] > 0)
+    assert.equal(zhude.brands['世家'] || 0, 0, '只有卡片过滤不限制品牌分面，统计随筛选品牌收窄')
+    assert.equal(zhude.count, zhude.items.length)
   })
 
   check('AI 登记文档不再被品牌白名单挡下', () => {
@@ -131,6 +146,58 @@ try {
     const txt = readDocText(txtPath)
     assert.equal(txt.ok, true, JSON.stringify(txt))
     assert.match(txt.text, /一行说明/)
+  })
+
+  check('文档中的唯一品牌文字可被识别，多品牌混合文本不猜', () => {
+    assert.equal(index.inferDocumentBrand('住德地产 2027 品牌新年视频分镜'), '住德')
+    assert.equal(index.inferDocumentBrand('世家房产 活动执行方案'), '世家')
+    assert.equal(index.inferDocumentBrand('住德 与 世家 联合活动'), '')
+    assert.equal(index.inferDocumentBrand('普通说明文本'), '')
+    assert.equal(index.inferNamedColor('主视觉为蓝色背景，住德'), 'blue')
+    assert.equal(index.inferNamedColor('橙色版世家方案'), 'orange')
+    assert.equal(index.inferNamedColor('蓝色与橙色双方案'), '')
+  })
+
+  check('扫描文档可读取明示品牌与色类，但多品牌文档不猜', () => {
+    const items = readIndex().items
+    const proposal = items.find((it) => it.file === '提案-住德.txt')
+    const mixed = items.find((it) => it.file === '联合方案.md')
+    assert.equal(proposal?.brand, '住德', JSON.stringify(proposal))
+    assert.equal(proposal?.brandSource, 'document-text')
+    assert.equal(proposal?.visualColor, 'blue')
+    assert.equal(mixed?.brand, '其他', JSON.stringify(mixed))
+    assert.notEqual(mixed?.brandSource, 'document-text')
+  })
+
+  check('所属工作区沿用已选文件夹名称，不被推断类型覆盖', () => {
+    const proposal = readIndex().items.find((it) => it.file === '提案-住德.txt')
+    assert.equal(proposal?.workspace, '夹具', JSON.stringify(proposal))
+    assert.equal(proposal?.sourceFolderId, 'folder:test')
+  })
+
+  check('扫描工作区记录含稳定来源 ID', () => {
+    const record = readIndex().items.find((it) => it.file === '成品说明.md')
+    assert.equal(record?.workspace, '夹具工作区', JSON.stringify(record))
+    assert.equal(record?.sourceWorkspaceId, 'w1')
+  })
+
+  check('损坏索引不会伪装成空库或被扫描覆盖', async () => {
+    const indexFile = join(data, 'index.json')
+    writeFileSync(indexFile, '{ broken json', 'utf8')
+    const before = readFileSync(indexFile, 'utf8')
+    assert.throws(() => index.query(new URLSearchParams()), /JSON|position|Unexpected/)
+    const scan = index.scan({})
+    assert.equal(scan.ok, false)
+    assert.match(scan.error, /索引读取失败|Expected property name/)
+    assert.equal(readFileSync(indexFile, 'utf8'), before, 'damaged index must not be overwritten')
+  })
+
+  check('同一进程的索引缓存会发现外部替换并刷新', () => {
+    const indexFile = join(data, 'index.json')
+    writeFileSync(indexFile, JSON.stringify({ items: [{ id: 'cache-a', path: 'D:/a.png', file: 'a.png', ext: '.png', brand: '住德', type: '海报', isDraft: false }], updatedAt: 'a' }), 'utf8')
+    assert.equal(index.query(new URLSearchParams()).items.length, 1)
+    writeFileSync(indexFile, JSON.stringify({ items: [{ id: 'cache-b', path: 'D:/b.png', file: 'b.png', ext: '.png', brand: '世家', type: '海报', isDraft: false }], updatedAt: 'b-too-long' }), 'utf8')
+    assert.equal(index.query(new URLSearchParams()).items[0].id, 'cache-b')
   })
 
   check('不支持的类型明确报错，不抛异常', () => {

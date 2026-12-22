@@ -30,7 +30,7 @@ export async function createFixtureHarness(label) {
     }
     // Every filesystem function used by either copied business module is guarded:
     // any attempt to access a path outside this fixture throws before touching it.
-    const fsNames = ['existsSync', 'mkdirSync', 'mkdtempSync', 'readFileSync', 'renameSync', 'rmSync', 'statSync', 'writeFileSync', 'copyFileSync', 'createReadStream', 'readdirSync', 'unlinkSync', 'realpathSync', 'openSync', 'readSync', 'closeSync']
+    const fsNames = ['existsSync', 'mkdirSync', 'mkdtempSync', 'readFileSync', 'renameSync', 'rmSync', 'statSync', 'writeFileSync', 'writeSync', 'copyFileSync', 'createReadStream', 'readdirSync', 'unlinkSync', 'realpathSync', 'openSync', 'readSync', 'closeSync']
     const guardedFs = [
       "import * as fs from 'node:fs'",
       "import { resolve, relative, isAbsolute } from 'node:path'",
@@ -66,6 +66,7 @@ export async function createFixtureHarness(label) {
     let registry = []
     let legacyHandler
     let auth = 'owner'
+    const services = { llm: null, attachments: null, agentDefaultModel: null }
     const rejection = () => auth === 'missing' ? 401 : null
     const connection = {
       fetch: { register(route) { handler = route.fetch; routeMethods = [...route.methods]; return () => Promise.resolve() } },
@@ -73,11 +74,11 @@ export async function createFixtureHarness(label) {
       admit: () => rejection() ? { rejection: rejection() } : { peer: { principal: { kind: auth } } },
     }
     const fetchRoutes = new Map()
-    const services = {
+    Object.assign(services, {
       workspaceRegistry: { list: () => registry },
       connection: { ...connection, fetch: { register(route) { fetchRoutes.set(route.path, route); return () => Promise.resolve() } } },
       webServer: { register(opts) { legacyHandler = opts.handler; return () => {} } },
-    }
+    })
     const ctx = {
       ...services,
       get: (name) => services[name],
@@ -142,6 +143,7 @@ export async function createFixtureHarness(label) {
       index: join(root, 'index.json'),
       setRegistry: (value) => { registry = value },
       setAuth: (value) => { auth = value },
+      setService: (name, value) => { services[name] = value },
       apply: () => m.apply(ctx),
       summary: () => { check('zero non-fixture filesystem attempts', guardState.denied === 0, { denied: guardState.denied }); console.log(`ISOLATION ${guardState.accesses} filesystem operations confined to OS temp; denied=${guardState.denied}`); console.log(`RESULT ${label}: ${checks} assertions passed`) },
       close() {

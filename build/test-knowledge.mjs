@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createKnowledge } from '../lib/knowledge.mjs'
+import { createFixtureHarness } from './selftest.mjs'
 
 let passed = 0
 function ok(name, fn) {
@@ -205,6 +206,20 @@ ok('路径越出仓库被拒绝', () => {
   evil.saveConfig({ vaultPath: vault, reworkDir: '../../逃逸' })
   assert.throws(() => evil.ensureScopeDirs(evil.config(), '早报'), /越出仓库/)
 })
+
+{
+  const h = await createFixtureHarness('test-knowledge-get')
+  try {
+    h.apply()
+    const r = await h.call('/knowledge')
+    assert.equal(r.status, 200)
+    assert.equal(r.json && r.json.ok, true)
+    assert.ok(r.json.config && r.json.rules)
+    passed++
+    console.log('  ok 知识库设置 GET 路由返回合法 JSON（不再 params is not defined）')
+    h.summary()
+  } finally { h.close() }
+}
 
 fs.rmSync(tmpRoot, { recursive: true, force: true })
 fs.rmSync(vault, { recursive: true, force: true })
