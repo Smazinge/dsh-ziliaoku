@@ -13,7 +13,7 @@
   },
   "files": [
     "lib",
-    "scripts",
+    "scripts/*.py",
     "locale",
     "docs",
     "cordis.patch.yml",

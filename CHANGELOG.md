@@ -4,7 +4,7 @@
 - 设置页新增「识图模型一键配置」与可切换的「识图引擎」：自动（免费优先，默认）/ OCR 文字识别 / 颜色规则 / Agent 图片模型（云端计费）。偏好保存在插件数据目录的 `visual-engine.json`。
 - 默认 `auto` 只走本机免费引擎：PP-OCRv4 文字识别 → 颜色规则，**绝不自动调用云端 Agent**。Agent 图片模型必须手动点选并确认，每次识别前再次提示扣费风险。
 - 新增 PP-OCRv4 中文移动版 ONNX OCR 引擎：读取海报文字，匹配品牌（住德/世家/爱屿）与类别（招聘/加盟/活动/节气/五虎等）关键词，给出品牌/类别候选；无可用文字时退回颜色弱线索。模型只给候选，界面标引擎，人工确认后才写入品牌/类别。
-- OCR 运行时按需安装：在设置页点「一键安装 OCR 运行时」装到插件数据目录 `ocr-runtime/`（rapidocr_onnxruntime 1.4.4 + onnxruntime + opencv-python-headless + numpy 等，约 250 MB，需要联网，不改系统 Python）；npm 包保持轻量（约 122 KB）。
+- OCR 运行时按需安装：在设置页点「一键安装 OCR 运行时」装到插件数据目录 `ocr-runtime/`（rapidocr_onnxruntime 1.4.4 + onnxruntime + opencv-python-headless + numpy 等，约 250 MB，需要联网，不改系统 Python）；npm 包保持轻量（约 109 KB，19 个文件，不含 __pycache__）。
 - 颜色规则兜底：按画面主色给弱候选（蓝→住德、橙→世家、紫/粉→爱屿），置信度上限 0.45 并标「弱线索」；仅作候选，不自动写入。
 - 新增认证路由 `/api/dsh-ziliaoku/visual-setup`（`setup` / `visual_engine` / `ocr_install`）与视觉候选确认接口；新增 `scripts/ocr-brand.py`、`scripts/brand-color.py` 及隔离回归测试（OCR 9 项、颜色规则 3 项、视觉/Agent 19 项、UI 22 项）。
 

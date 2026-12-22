@@ -261,7 +261,7 @@ H:\DSH\space\资料库\_回收站\<时间戳>\<原工作区相对路径>
 
 **颜色规则是弱线索，不是真正的视觉语义识别**：手机海报里人物肤色/背景可能被算作橙色而误判（历史实测色相法在 20 张真实爱屿图错判 6 张）。因此它的置信度上限压到 0.45，界面标「颜色规则（弱线索）」，结果只进候选，绝不自动写入品牌。需要更高准确率时，请用支持图片输入的 Agent 模型。
 
-**OCR 运行时按需安装（不随 npm 包发布）**：npm 包只包含插件代码、OCR 脚本和轻量配置（实测 tarball 约 122 KB），**不内嵌 200 多 MB 的运行时**。用户首次使用 OCR 时，在设置页「识图模型一键配置」里点「一键安装 OCR 运行时」，会把 rapidocr_onnxruntime 1.4.4 + onnxruntime + opencv-python-headless + numpy 等（约 250 MB，含 PP-OCRv4 det/rec 模型）装到插件自己的数据目录 `ocr-runtime/`，不改系统 Python；需要联网。当前这台机器已安装好，所以状态显示「已可用：OCR 文字识别（PP-OCRv4）」。
+**OCR 运行时按需安装（不随 npm 包发布）**：npm 包只包含插件代码、OCR 脚本和轻量配置（实测 tarball 约 109 KB），**不内嵌 200 多 MB 的运行时**。用户首次使用 OCR 时，在设置页「识图模型一键配置」里点「一键安装 OCR 运行时」，会把 rapidocr_onnxruntime 1.4.4 + onnxruntime + opencv-python-headless + numpy 等（约 250 MB，含 PP-OCRv4 det/rec 模型）装到插件自己的数据目录 `ocr-runtime/`，不改系统 Python；需要联网。当前这台机器已安装好，所以状态显示「已可用：OCR 文字识别（PP-OCRv4）」。
 
 **候选与确认**：结果单独存到 `visual-brand-candidates.json`，不修改 `brand`、`brandSource`、`isDraft` 或终稿状态；只有点「确认 品牌（· 类别）」才把品牌写成 `manual` 并钉死，之后重扫不会覆盖。`ziliao_visual_candidates` 工具必须传明确的图片 id，不传则拒绝。
 
