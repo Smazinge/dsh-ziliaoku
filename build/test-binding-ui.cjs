@@ -755,6 +755,36 @@ async function main() {
     confirmResponder: () => response(200, { ok: true, changed: 1, candidateRemoved: true }),
   })
 
+  await test('fullscreen viewer uses cached thumbnail by default, original only on explicit click', async (ui) => {
+    await ui.flush()
+    const card = ui.find((node) => typeof node.props.className === 'string'
+      && node.props.className.indexOf('zl-card') === 0, 'image card')
+    ui.click(card)
+    await ui.flush()
+    const preview = ui.find((node) => node.type === 'img'
+      && typeof node.props.src === 'string' && node.props.src.includes('/thumb?size=720'), 'drawer preview img')
+    assert.match(preview.props.src, /size=720/, 'drawer preview uses 720 thumbnail')
+    ui.click(preview)
+    await ui.flush()
+    const fullImg = ui.find((node) => node.type === 'img'
+      && typeof node.props.src === 'string' && node.props.src.includes('/thumb?size=1280'), 'fullscreen img')
+    assert.match(fullImg.props.src, /size=1280/, 'fullscreen defaults to cached 1280 thumbnail, not original')
+    assert.doesNotMatch(fullImg.props.src, /\/file\?/, 'fullscreen does not load original by default')
+    const originBtn = ui.button('看原图')
+    assert.ok(originBtn, 'fullscreen exposes explicit view-original button')
+    ui.click(originBtn)
+    await ui.flush()
+    const origImg = ui.find((node) => node.type === 'img'
+      && typeof node.props.src === 'string' && node.props.src.includes('/file?'), 'original img')
+    assert.ok(origImg, 'explicit click loads original image')
+  }, {
+    indexItems: [{
+      id: 'f1', title: '大海报', file: 'big.png', ext: '.png', path: 'D:/vault/big.png',
+      brand: '住德', brandSource: 'manual', brandConfirmed: true, type: '海报', workspace: '海报设计',
+      date: '2026-12-22', size: 512, isDraft: false,
+    }],
+  })
+
   console.log(`binding UI isolated tests: ${passed}/${passed} passed`)
   console.log('Isolation: actual lib/client.js; VM React/hooks/DOM/fetch stubs; no host requests or user-data writes')
 }
